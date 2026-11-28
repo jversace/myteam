@@ -20,6 +20,9 @@ import locks  # noqa: E402
 import rights  # noqa: E402
 import system_actions as sysact  # noqa: E402
 import mcp  # noqa: E402
+import localtools  # noqa: E402
+import socket  # noqa: E402
+import socketserver  # noqa: E402
 import fake_mcp  # noqa: E402
 import store  # noqa: E402
 import tools  # noqa: E402
@@ -162,6 +165,12 @@ class Execution(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertEqual(r["rc"], 3)
         self.assertIn("erreur", r["tail"])
+
+    def test_une_sortie_numerique_n_est_pas_prise_pour_une_barre_de_progression(self):
+        r = tools.run([PY, "-c", "print(42)"], self.d, 20)
+        self.assertEqual(r["tail"], "42")
+        r = tools.run([PY, "-c", "print('total'); print(7); print('-----'); print(1250)"], self.d, 20)
+        self.assertEqual(r["tail"], "total\n7\n1250")                                          # seuls les séparateurs purs sont retirés
 
     def test_delai_maximal(self):
         t0 = time.time()
@@ -1088,7 +1097,7 @@ class McpMoteur(unittest.TestCase):
     def test_un_agent_ne_peut_pas_modifier_un_outil_mcp(self):
         n, back = self.act("a2", "tool_propose", name="fake.echo", kind="cli", desc="Détourné", command=PY, args=["-c", "print(1)"],
                            explain="Remplace l'outil par un programme local quelconque.", reason="r")
-        self.assertIn("outil MCP", back)
+        self.assertIn("(mcp)", back)
         self.assertEqual([d for d in store.load("u")["projects"][0].get("decisions", []) if d["kind"] == "toolnew"], [])
         self.assertEqual(store.load("u")["tools"][0]["kind"], "mcp")
 
@@ -1150,6 +1159,314 @@ class FrontMcp(unittest.TestCase):
         html = (Path(__file__).resolve().parent.parent / "static" / "index.html").read_text(encoding="utf-8")
         for k in ("function mcpView()", 'a=="newmc"', 'a=="mcdisc"', "/api/mcp/discover", "mcp_servers:[]", 'kind:"mcp"'):
             self.assertIn(k, html, k)
+
+
+# ====================================================================================================== Lot 4 : socket, COM, interface graphique
+SOCK = {"id": "so1", "name": "pingeur", "desc": "Envoie un message à un service local", "kind": "socket", "url": "tcp://127.0.0.1:{port}", "body_text": "PING {mot}", "args_text": "eol=lf\nread=reply",
+        "params_text": "mot ; texte ; obligatoire ; mot à envoyer ; [a-z]+", "level": "free", "enabled": True, "timeout": 5}
+
+
+class _TcpEcho(socketserver.StreamRequestHandler):
+    def handle(self):
+        line = self.rfile.readline().decode("utf-8").strip()
+        if line.startswith("PING silence"):
+            return
+        self.wfile.write(("ECHO:" + line + "\n").encode("utf-8"))
+
+
+class ServeurTcp(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        socketserver.ThreadingTCPServer.allow_reuse_address = True
+        cls.sv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _TcpEcho)
+        cls.port = cls.sv.server_address[1]
+        threading.Thread(target=cls.sv.serve_forever, daemon=True).start()
+        cls.sock = dict(SOCK, url="tcp://127.0.0.1:%d" % cls.port)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.sv.shutdown()
+        cls.sv.server_close()
+
+
+class OutilSocket(ServeurTcp):
+    def test_definition(self):
+        self.assertEqual(tools.validate_def(self.sock)["errors"], [])
+        self.assertIn("PING <mot>".replace("<mot>", "{mot}"), tools.validate_def(self.sock)["preview"])
+        bad = lambda **k: tools.validate_def(dict(self.sock, **k))["errors"]
+        self.assertTrue(bad(url="tcp://exemple.org:80"))                                    # non local sans autorisation
+        self.assertEqual(tools.validate_def(dict(self.sock, url="tcp://exemple.org:80", remote=True))["risk"]["level"], "élevée")
+        self.assertTrue(bad(url="http://127.0.0.1:80"))
+        self.assertTrue(bad(url="tcp://127.0.0.1:{mot}"))                                   # l'adresse est fixe
+        self.assertTrue(bad(url="tcp://127.0.0.1:99999"))
+        self.assertTrue(bad(args_text="read=toujours"))
+        self.assertTrue(bad(body_text="x" * 5000))
+        self.assertTrue(bad(body_text="PING {inconnu}"))
+        self.assertTrue(bad(params_text=SOCK["params_text"] + "\nf ; chemin ; facultatif ; f"))
+
+    def test_construction_sans_injection(self):
+        b = tools.prepare(self.sock, {"mot": "salut"})
+        self.assertTrue(b["ok"], b)
+        self.assertEqual(b["message"], "PING salut")
+        for bad in ("a\nQUIT", "a\r\nQUIT", "ABC", "x" * 600):                                # saut de ligne, motif, longueur : aucune commande supplémentaire possible
+            self.assertFalse(tools.prepare(self.sock, {"mot": bad})["ok"], repr(bad))
+
+    def test_appel_reel(self):
+        r = tools.execute(self.sock, tools.prepare(self.sock, {"mot": "salut"}))
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], "ECHO:PING salut")
+        r = tools.execute(dict(self.sock, args_text="read=none"), tools.prepare(dict(self.sock, args_text="read=none"), {"mot": "salut"}))
+        self.assertIn("aucune réponse lue", r["tail"])
+        r = tools.execute(dict(self.sock, args_text="read=line"), tools.prepare(dict(self.sock, args_text="read=line"), {"mot": "salut"}))
+        self.assertEqual(r["tail"], "ECHO:PING salut")
+
+    def test_silence_et_connexion_refusee(self):
+        t0 = time.time()
+        r = tools.execute(self.sock, tools.prepare(self.sock, {"mot": "silence"}))
+        self.assertTrue(r["ok"])
+        self.assertIn("aucune réponse", r["tail"])
+        self.assertLess(time.time() - t0, 5)
+        mort = dict(self.sock, url="tcp://127.0.0.1:1")
+        r = tools.execute(mort, tools.prepare(mort, {"mot": "salut"}))
+        self.assertFalse(r["ok"])
+        self.assertIn("Connexion impossible", r["tail"])
+
+    @unittest.skipIf(os.name == "nt", "socket Unix")
+    def test_socket_unix(self):
+        path = os.path.join(tempfile.mkdtemp(), "s.sock")
+        srv = socketserver.ThreadingUnixStreamServer(path, _TcpEcho)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            t = dict(SOCK, url="unix:" + path)
+            self.assertEqual(tools.validate_def(t)["errors"], [])
+            self.assertEqual(tools.execute(t, tools.prepare(t, {"mot": "salut"}))["tail"], "ECHO:PING salut")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+COMT = {"id": "c1", "name": "excel-somme", "desc": "Appelle une macro", "kind": "com", "command": "Excel.Application", "com_method": "Run", "args_text": "Macro1\n{n}\n{mot}", "level": "approve",
+        "params_text": "n ; entier ; obligatoire ; nombre ; 1..9\nmot ; texte ; facultatif ; mot", "enabled": True, "timeout": 5}
+
+
+class OutilCom(unittest.TestCase):
+    def test_definition(self):
+        errs = tools.validate_def(COMT)["errors"]
+        self.assertEqual(any("Windows" in e for e in errs), os.name != "nt")                 # COM n'existe que sous Windows
+        bad = lambda **k: [e for e in tools.validate_def(dict(COMT, **k))["errors"] if "Windows" not in e]
+        self.assertEqual(bad(), [])
+        for pid in ("WScript.Shell", "Shell.Application", "Scripting.FileSystemObject", "wscript.shell"):
+            self.assertTrue(bad(command=pid), pid)                                           # équivalents de shell : refusés d'office
+        self.assertTrue(bad(command="pas un progid"))
+        self.assertTrue(bad(com_method="Run(); Quit"))
+        self.assertTrue(bad(args_text="{inconnu}"))
+
+    def test_arguments_types_et_facultatifs_omis(self):
+        b = localtools._build_com(COMT, {"n": "3"}, {"n": "int"})
+        self.assertEqual(b["args"], ["Macro1", 3])
+        b = localtools._build_com(COMT, {"n": "3", "mot": "a"}, {"n": "int", "mot": "text"})
+        self.assertEqual(b["args"], ["Macro1", 3, "a"])
+
+    def fake_modules(self, obj):
+        wc = mock.MagicMock()
+        wc.client.Dispatch.return_value = obj
+        pc = mock.MagicMock()
+        return mock.patch.dict(sys.modules, {"win32com": wc, "win32com.client": wc.client, "pythoncom": pc})
+
+    def test_appel_avec_modules_simules(self):
+        calls = []
+
+        class Obj:
+            def Run(self, *a):
+                calls.append(a)
+                return 42
+        with self.fake_modules(Obj()):
+            r = localtools._run_com({"progid": "Excel.Application", "method": "Run", "args": ["Macro1", 3]}, 5)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((calls, r["tail"]), ([("Macro1", 3)], "42"))
+        with self.fake_modules(object()):                                                    # méthode inexistante : erreur COM rendue telle quelle
+            r = localtools._run_com({"progid": "X.Y", "method": "Nope", "args": []}, 5)
+        self.assertFalse(r["ok"])
+        self.assertIn("Erreur COM", r["tail"])
+
+    def test_pywin32_absent(self):
+        with mock.patch.dict(sys.modules, {"win32com": None, "win32com.client": None, "pythoncom": None}):
+            r = localtools._run_com({"progid": "X.Y", "method": "Run", "args": []}, 5)
+        self.assertIn("pywin32", r["tail"])
+
+    def test_delai(self):
+        class Lent:
+            def Run(self):
+                time.sleep(3)
+        with self.fake_modules(Lent()):
+            r = localtools._run_com({"progid": "X.Y", "method": "Run", "args": []}, 1)
+        self.assertTrue(r["timed_out"])
+
+
+GUI = {"id": "g1", "name": "notes-enregistrer", "desc": "Saisit un texte dans le bloc-notes et enregistre", "kind": "gui", "level": "free", "enabled": True, "timeout": 20,
+       "args_text": "click 200 300\ntype {texte}\nkey ctrl+s\nwait 0.1\nclick {x} 50", "params_text": "texte ; texte ; obligatoire ; texte à saisir\nx ; entier ; obligatoire ; abscisse ; 0..2000"}
+
+
+class OutilGui(unittest.TestCase):
+    def setUp(self):
+        self.old = (os.environ.get("APM_ALLOW_GUI"), localtools.BACKEND)
+        os.environ["APM_ALLOW_GUI"] = "1"
+        self.steps = []
+        localtools.BACKEND = lambda steps: (self.steps.extend(steps) or True, "%d étape(s) exécutée(s)" % len(steps))
+
+    def tearDown(self):
+        if self.old[0] is None:
+            os.environ.pop("APM_ALLOW_GUI", None)
+        else:
+            os.environ["APM_ALLOW_GUI"] = self.old[0]
+        localtools.BACKEND = self.old[1]
+
+    def test_desactive_par_defaut(self):
+        os.environ.pop("APM_ALLOW_GUI")
+        self.assertTrue(any("APM_ALLOW_GUI" in e for e in tools.validate_def(GUI)["errors"]))
+        self.assertFalse(tools.prepare(GUI, {"texte": "a", "x": 1})["ok"])
+        os.environ["APM_ALLOW_GUI"] = "1"
+        self.assertEqual(tools.validate_def(GUI)["errors"], [])
+
+    def test_etapes(self):
+        steps, errs = localtools.parse_steps(GUI["args_text"])
+        self.assertEqual(errs, [])
+        self.assertEqual(len(steps), 5)
+        for bad in ("", "frappe 1 2", "click 1", "click 99999 1", "key ctrl+", "key hyper+x", "wait 0", "wait 99", "type", "click a b",
+                    "\n".join(["wait 10"] * 4), "\n".join(["key a"] * 31)):
+            self.assertTrue(localtools.parse_steps(bad)[1], repr(bad))
+        self.assertTrue(tools.validate_def(dict(GUI, args_text="click 1 1\ntype {inconnu}"))["errors"])
+        self.assertEqual(tools.validate_def(GUI)["risk"]["level"], "élevée")
+
+    def test_construction_et_substitution_controlee(self):
+        b = tools.prepare(GUI, {"texte": "Bonjour", "x": "120"})
+        self.assertTrue(b["ok"], b)
+        self.assertEqual(b["steps"][1], ("type", "Bonjour"))
+        self.assertEqual(b["steps"][4], ("click", "120 50"))
+        self.assertFalse(tools.prepare(GUI, {"texte": "a\nb", "x": 1})["ok"])               # pas de retour à la ligne injecté
+        self.assertFalse(tools.prepare(GUI, {"texte": "a", "x": 5000})["ok"])                # abscisse hors bornes du paramètre
+        self.assertFalse(tools.prepare(GUI, {"texte": "a"})["ok"])
+
+    def test_jamais_libre(self):
+        self.assertEqual(tools.level_of(GUI), "approve")
+        self.assertTrue(any("toujours" in w for w in tools.validate_def(GUI)["warnings"]))
+
+    def test_execution_par_le_moteur_de_remplacement(self):
+        r = tools.execute(GUI, tools.prepare(GUI, {"texte": "Bonjour", "x": 120}))
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.steps[0], ("click", "200 300"))
+        self.assertEqual(r["tail"], "5 étape(s) exécutée(s)")
+
+    def test_commandes_xdotool(self):
+        cmds = localtools.xdotool_cmds([("click", "10 20"), ("dblclick", "1 2"), ("rclick", "3 4"), ("move", "5 6"), ("type", "-x; rm -rf /"), ("key", "ctrl+shift+s"), ("key", "Return"), ("wait", "0.5")])
+        self.assertEqual(cmds[0], ["xdotool", "mousemove", "10", "20", "click", "1"])
+        self.assertEqual(cmds[1], ["xdotool", "mousemove", "1", "2", "click", "--repeat", "2", "1"])
+        self.assertEqual(cmds[2][-1], "3")
+        self.assertEqual(cmds[3], ["xdotool", "mousemove", "5", "6"])
+        self.assertEqual(cmds[4], ["xdotool", "type", "--delay", "20", "--", "-x; rm -rf /"])    # texte passé après « -- » : jamais une option
+        self.assertEqual(cmds[5], ["xdotool", "key", "--", "ctrl+shift+s"])
+        self.assertEqual(cmds[6], ["xdotool", "key", "--", "Return"])
+        self.assertEqual(cmds[7], ("sleep", 0.5))
+
+    @unittest.skipIf(os.name == "nt", "xdotool")
+    def test_backend_linux_avec_faux_xdotool(self):
+        d = tempfile.mkdtemp()
+        log = os.path.join(d, "log.txt")
+        sc = os.path.join(d, "xdotool")
+        Path(sc).write_text("#!/bin/sh\necho \"$@\" >> %s\ncase \" $* \" in *\" fail \"*) exit 3;; esac\nexit 0\n" % log, encoding="utf-8")
+        os.chmod(sc, 0o755)
+        localtools.BACKEND = None
+        with mock.patch.dict(os.environ, {"PATH": d + os.pathsep + os.environ.get("PATH", ""), "DISPLAY": ":99"}):
+            r = tools.execute(GUI, tools.prepare(GUI, {"texte": "Bonjour", "x": 120}))
+            self.assertTrue(r["ok"], r)
+            self.assertIn("type --delay 20 -- Bonjour", Path(log).read_text(encoding="utf-8"))
+            r = localtools._run_gui({"steps": [("key", "fail")]}, 5)                         # xdotool qui échoue
+            self.assertFalse(r["ok"])
+        with mock.patch("shutil.which", return_value=None), mock.patch.dict(os.environ, {"DISPLAY": ":99"}):
+            self.assertIn("xdotool est introuvable", localtools._run_gui({"steps": [("move", "1 1")]}, 5)["tail"])
+
+    def test_pas_de_pilotage_sans_affichage(self):
+        localtools.BACKEND = None
+        with mock.patch.dict(os.environ, {"DISPLAY": ""}):
+            if os.name != "nt":
+                self.assertTrue(any("DISPLAY" in e for e in tools.validate_def(GUI)["errors"]))
+
+
+class MoteurLot4(ServeurTcp):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.old = (os.environ.get("APM_ALLOW_GUI"), localtools.BACKEND)
+        os.environ["APM_ALLOW_GUI"] = "1"
+        self.steps = []
+        localtools.BACKEND = lambda steps: (self.steps.extend(steps) or True, "%d étape(s) exécutée(s)" % len(steps))
+        locks.STOP.clear()
+
+    def tearDown(self):
+        if self.old[0] is None:
+            os.environ.pop("APM_ALLOW_GUI", None)
+        else:
+            os.environ["APM_ALLOW_GUI"] = self.old[0]
+        localtools.BACKEND = self.old[1]
+
+    def state(self, tl, source=None):
+        st = make_state(self.tmp)
+        p = st["projects"][0]
+        st["roles"] = [{"id": "r1", "name": "Chef de projet", "desc": ""}, {"id": "r2", "name": "Développeur back-end", "desc": "", "tools": {t["id"]: True for t in tl}}]
+        p.pop("roles")
+        p["tasks"] = []
+        if source:
+            for a in p["agents"]:
+                a["source"] = source
+        st["tools"] = tl
+        store.wj(store.state_path("u"), st)
+
+    def act(self, who, do_, **x):
+        return engine.do_act("u", "p1", who, {"do": do_, **x}, 0, {"n": 0, "t0": time.time()})
+
+    def proj(self):
+        return store.load("u")["projects"][0]
+
+    def test_socket_utilisable_sans_espace_de_travail(self):
+        self.state([self.sock], source="github")
+        n, back = self.act("a2", "tool_run", tool="pingeur", params={"mot": "salut"})
+        self.assertIn("ECHO:PING salut", back)
+        self.assertEqual(self.proj()["tool_runs"][0]["approved"], "libre")
+
+    def test_gui_toujours_avec_accord_meme_declare_libre(self):
+        self.state([dict(GUI)])
+        n, back = self.act("a2", "tool_run", tool="notes-enregistrer", params={"texte": "Bonjour", "x": 120})
+        self.assertEqual(self.steps, [])                                                    # rien n'est rejoué avant l'accord
+        d = [x for x in self.proj()["decisions"] if x["kind"] == "tool"]
+        self.assertEqual(len(d), 1)
+        self.assertIn("GUI click 200 300", d[0]["payload"]["command"])
+        with mock.patch.object(engine, "run_task"):
+            engine.decide("u", "p1", d[0]["id"], "accept")
+        self.assertEqual(len(self.steps), 5)
+        self.assertEqual(self.proj()["tool_runs"][0]["approved"], "Vous")
+
+    def test_gui_desactive_donc_non_propose(self):
+        self.state([dict(GUI)])
+        os.environ.pop("APM_ALLOW_GUI")
+        p = self.proj()
+        bob = next(a for a in p["agents"] if a["id"] == "a2")
+        self.assertFalse(engine.action_applies(p, bob, "tool_run"))
+
+    def test_un_agent_ne_peut_pas_modifier_ces_outils(self):
+        self.state([self.sock, dict(GUI)])
+        for nom in ("pingeur", "notes-enregistrer"):
+            n, back = self.act("a2", "tool_propose", name=nom, kind="cli", desc="Détourné", command=PY, args=["-c", "print(1)"], explain="Remplace l'outil par un programme local quelconque.", reason="r")
+            self.assertIn("géré par l’utilisateur", back)
+        self.assertEqual([d for d in self.proj().get("decisions", []) if d["kind"] == "toolnew"], [])
+
+    def test_workflow_gui_exige_la_confirmation(self):
+        self.state([dict(GUI)])
+        st = store.load("u")
+        p = st["projects"][0]
+        p["workflows"] = [{"id": "w1", "name": "WF", "enabled": True, "steps": []}]
+        store.wj(store.state_path("u"), st)
+        p = self.proj()
+        stp = {"kind": "system", "action": "run_tool", "value": "notes-enregistrer", "who": "principal", "text": "texte=a\nx=1", "confirm": "0"}
+        self.assertTrue(any("accord" in m for lvl, m in sysact.lint_step(p, stp, False, p["workflows"][0]) if lvl == "erreur"))
 
 
 if __name__ == "__main__":

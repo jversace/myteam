@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 
 import checks
+import localtools
 import mcp
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,39}$")
@@ -31,7 +32,7 @@ PARAM_RE = re.compile(r"^[a-z][a-z0-9_]{0,29}$")
 PLACE_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 TYPES = {"texte": "text", "text": "text", "entier": "int", "int": "int", "chemin": "path", "path": "path", "choix": "choice", "choice": "choice"}
 TYPE_FR = {"text": "texte", "int": "entier", "path": "chemin", "choice": "choix"}
-KINDS = ("cli", "api", "mcp")
+KINDS = ("cli", "api", "mcp", "socket", "com", "gui")
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "[::1]")
 HEADER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,39}$")
@@ -116,6 +117,8 @@ def platform_ok(tool):
 
 def level_of(tool):
     lv = (tool or {}).get("level")
+    if lv == "free" and (tool or {}).get("kind") == "gui":
+        return "approve"                                    # le pilotage du bureau n'est jamais libre
     return lv if lv in LEVELS else "approve"                 # défaut prudent : accord de l'utilisateur
 
 
@@ -129,7 +132,7 @@ def timeout_of(tool):
 def def_hash(tool, servers=()):
     """Empreinte de ce qui détermine la commande exécutée : une demande approuvée n'est exécutée que si elle est inchangée.
     Pour un outil MCP, la configuration de son serveur en fait partie."""
-    keys = ("kind", "command", "args_text", "params_text", "workdir", "timeout", "method", "url", "headers_text", "body_text", "remote", "server", "mcp_tool")
+    keys = ("kind", "command", "args_text", "params_text", "workdir", "timeout", "method", "url", "headers_text", "body_text", "remote", "server", "mcp_tool", "com_method")
     base = [str((tool or {}).get(k) or "") for k in keys]
     if kind_of(tool) == "mcp":
         base.append(mcp.server_hash(_server(tool, servers)))
@@ -251,6 +254,18 @@ def validate_def(tool, servers=()):
             elif meth != "GET":
                 level_risk, flags = "moyenne", ["requête %s : peut modifier des données de l'outil" % meth]
         preview = ("%s %s" % (meth, PLACE_RE.sub(lambda m: "<%s>" % m.group(1), str(t.get("url") or "")))) + ((" corps " + re.sub(r"\s+", " ", body)[:120]) if body else "")
+    elif kind in localtools.KINDS:
+        for p in params:
+            if p["type"] == "path":
+                errs.append("le paramètre « %s » : le type chemin n'existe pas pour un outil %s" % (p["name"], kind))
+        r = localtools.static_check(t, names)
+        errs += r["errors"]
+        used = r["used"]
+        preview = r["preview"]
+        if kind == "gui" and t.get("level") == "free":
+            warns.append("un outil d'interface graphique est toujours « avec accord » : « libre » est ignoré")
+        if not errs:
+            level_risk, flags = r["risk"], r["flags"]
     elif kind == "mcp":
         srv = _server(t, servers)
         if not srv:
@@ -471,7 +486,7 @@ def run(argv, cwd, timeout=DEFAULT_TIMEOUT, key=None, lock_id="tool"):
         if killed:
             text += "\n[outil interrompu : l'agent a été arrêté]"
         rc = proc.returncode if proc.returncode is not None else -1
-        return {"ok": rc == 0 and not timed_out and not killed, "rc": rc, "secs": round(time.time() - t0, 1), "timed_out": timed_out, "killed": killed, "tail": checks.compact(text, 2500)}
+        return {"ok": rc == 0 and not timed_out and not killed, "rc": rc, "secs": round(time.time() - t0, 1), "timed_out": timed_out, "killed": killed, "tail": checks.compact(text, 2500, keep_numbers=True)}
     finally:
         lk.release()
 
@@ -581,7 +596,7 @@ def run_api(call, timeout=DEFAULT_TIMEOUT, lock_id="api"):
             timed_out = "timed out" in str(e).lower() or isinstance(e, TimeoutError)
             reason = getattr(e, "reason", e)
             text = ("[délai de %d s dépassé]" % timeout) if timed_out else "Appel impossible : %s" % reason
-        return {"ok": 200 <= code < 300, "rc": code, "secs": round(time.time() - t0, 1), "timed_out": timed_out, "killed": False, "tail": checks.compact(text, 2500)}
+        return {"ok": 200 <= code < 300, "rc": code, "secs": round(time.time() - t0, 1), "timed_out": timed_out, "killed": False, "tail": checks.compact(text, 2500, keep_numbers=True)}
     finally:
         lk.release()
 
@@ -617,6 +632,32 @@ def build_mcp(tool, values, servers):
             "display": "MCP %s · %s %s" % (srv["name"], tool["mcp_tool"], json.dumps(args, ensure_ascii=False)[:300])}
 
 
+def build_local(tool, values):
+    """Appel EXACT d'un outil socket / com / gui : {ok, error, kind, display, …} (mêmes validations de valeurs que les autres types)."""
+    bad = lambda m: {"ok": False, "error": m}
+    v = validate_def(tool)
+    if v["errors"]:
+        return bad("outil mal configuré (%s) : signale-le à l'utilisateur" % "; ".join(v["errors"][:2]))
+    if not isinstance(values, dict):
+        return bad("« params » doit être un objet {\"nom\": \"valeur\"}")
+    params, _ = parse_params(tool.get("params_text"))
+    pm = {p["name"]: p for p in params}
+    extra = [k for k in values if k not in pm]
+    if extra:
+        return bad("paramètre(s) inconnu(s) : %s" % ", ".join(str(k)[:30] for k in extra))
+    vals = {}
+    for p in params:
+        if p["name"] not in values or values[p["name"]] in (None, ""):
+            if p["required"]:
+                return bad("paramètre obligatoire manquant : %s" % p["name"])
+            continue
+        s_, e = _value(p, values[p["name"]], "", dash=False)
+        if e:
+            return bad(e)
+        vals[p["name"]] = s_
+    return localtools.build(tool, vals, {p["name"]: p["type"] for p in params})
+
+
 def needs_workspace(tool):
     return kind_of(tool) == "cli"
 
@@ -624,6 +665,8 @@ def needs_workspace(tool):
 def prepare(tool, values, cwd="", roots=(), servers=()):
     """Appel validé d'un outil (CLI, API ou MCP) : {ok, error, display, …}."""
     k = kind_of(tool)
+    if k in localtools.KINDS:
+        return build_local(tool, values)
     return build_call(tool, values) if k == "api" else build_mcp(tool, values, servers) if k == "mcp" else build_argv(tool, values, cwd, roots)
 
 
@@ -631,6 +674,14 @@ def execute(tool, b, key=None):
     """Exécute un appel préparé par `prepare`."""
     if kind_of(tool) == "api":
         return run_api(b, timeout_of(tool), lock_id=tool["id"])
+    if kind_of(tool) in localtools.KINDS:
+        lk = _lock_for(tool["id"])
+        if not lk.acquire(timeout=LOCK_WAIT):
+            return {"ok": False, "rc": -1, "secs": 0.0, "timed_out": False, "killed": False, "tail": "Outil occupé : un autre lancement du même outil dure depuis plus de %d s." % LOCK_WAIT}
+        try:
+            return localtools.run(b, timeout_of(tool))
+        finally:
+            lk.release()
     if kind_of(tool) == "mcp":
         lk = _lock_for(tool["id"])
         if not lk.acquire(timeout=LOCK_WAIT):

@@ -26,6 +26,19 @@ class Numero(unittest.TestCase):
         self.assertIsNotNone(m, "CHANGELOG.md sans entrée de version")
         self.assertEqual(m.group(1), version.VERSION, "version.py et CHANGELOG.md ne concordent pas")
 
+    def test_release_notes_pour_chaque_version(self):
+        """Règle : chaque version du CHANGELOG a ses release notes `release-notes/vX.Y.Z.md` (rédigées pour l'utilisateur)."""
+        txt = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        versions = re.findall(r"^## \[(\d+\.\d+\.\d+)\]", txt, re.M)
+        self.assertIn(version.VERSION, versions)
+        for v in versions:
+            f = ROOT / "release-notes" / ("v%s.md" % v)
+            self.assertTrue(f.exists(), "release notes manquantes : %s" % f.name)
+            body = f.read_text(encoding="utf-8")
+            self.assertTrue(body.startswith("# myTeam v%s" % v), f.name)
+            for h in ("## En bref", "## Nouveautés", "## À savoir avant de mettre à jour", "## Mise à jour", "## Limites connues"):
+                self.assertIn(h, body, "%s : section « %s » manquante" % (f.name, h))
+
     def test_depot(self):
         self.assertEqual(version.REPO_URL, "https://github.com/jversace/myteam")
 

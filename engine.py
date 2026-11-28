@@ -2193,8 +2193,8 @@ def tool_propose(u, pid, p, a, x, mn, ctx):
     if v["errors"]:
         return refuse("Proposition refusée (outil invalide) : " + " ; ".join(v["errors"][:4]))
     cur = next((c for c in rights.tools_of(p) if c.get("name", "").lower() == t["name"]), None)
-    if cur and tools.kind_of(cur) == "mcp":
-        return refuse("« %s » est un outil MCP géré par l’utilisateur : tu ne peux ni le modifier ni en proposer un du même nom." % t["name"])
+    if cur and tools.kind_of(cur) not in ("cli", "api"):
+        return refuse("« %s » est un outil (%s) géré par l’utilisateur : tu ne peux ni le modifier ni en proposer un du même nom." % (t["name"], tools.kind_of(cur)))
     if cur and tools.def_hash(cur) == tools.def_hash(dict(cur, **{k: t[k] for k in TOOL_FIELDS})):
         return refuse("Cet outil existe déjà avec cette définition : rien à proposer.")
     if sum(1 for d in p.get("decisions", []) if d["kind"] == "toolnew" and d["status"] == "attente" and d["by"] == a["id"]) >= TOOL_PENDING_MAX:

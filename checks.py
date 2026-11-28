@@ -106,13 +106,13 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NOISE = re.compile(r"[\s.\-=_#*%\[\]()<>0-9/|\\:+~]*")
 
 
-def compact(text, n=1200):
+def compact(text, n=1200, keep_numbers=False):
     """Sortie d'un contrôle réduite à l'utile pour l'agent : couleurs ANSI, lignes vides, barres de progression et séparateurs retirés, lignes consécutives
-    identiques regroupées (« ×N »), puis fin de la sortie (`n` caractères). Moins de tokens renvoyés à l'IA, sans perdre les messages d'erreur."""
+    identiques regroupées (« ×N »), puis fin de la sortie (`n` caractères). `keep_numbers` : une ligne qui ne contient que des chiffres (« 42 ») est un résultat, pas une barre de progression — utilisé pour la sortie des outils tiers. Moins de tokens renvoyés à l'IA, sans perdre les messages d'erreur."""
     out, prev, rep = [], None, 0
     for line in ANSI.sub("", str(text or "")).replace("\r", "\n").splitlines():
         s = line.rstrip()
-        if not s.strip() or (NOISE.fullmatch(s) and not re.search(r"[A-Za-z]", s)):
+        if not s.strip() or (NOISE.fullmatch(s) and not re.search(r"[A-Za-z0-9]" if keep_numbers else r"[A-Za-z]", s)):
             continue
         if s == prev:
             rep += 1

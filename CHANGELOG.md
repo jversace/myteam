@@ -4,6 +4,16 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.4.0] — 2026-11-28
+Outils tiers, Lot 4 : API locales (socket, COM) et pilotage d'interface graphique ; release notes. Évolution : voir « Outils tiers » dans `CLAUDE.md`.
+- **Socket** : un outil envoie un message (modèle fixe, paramètres validés et sans saut de ligne) à un port TCP local ou à un socket Unix, puis lit la réponse (options `eol`, `read`).
+- **COM (Windows)** : un outil appelle UNE méthode d'un objet COM (pywin32 optionnel) ; `WScript.Shell`, `Shell.Application`, `Scripting.FileSystemObject`… sont refusés d'office.
+- **Pilotage d'interface graphique** : suite d'étapes fixes (`click`, `type`, `key`, `wait`) rejouées sur le bureau (Windows : ctypes ; Linux : xdotool). Désactivé tant que `APM_ALLOW_GUI=1` n'est pas défini, **toujours « avec accord »** (jamais libre), vigilance « élevée ».
+- Menu Outils : types Socket, COM et Interface graphique ; un agent ne peut ni créer ni modifier un outil de ces types.
+- **Release notes** : un fichier `release-notes/vX.Y.Z.md` par version (de la 1.0.0 à la 1.4.0), exigé par `tests/test_version.py` ; règle ajoutée à `CLAUDE.md`.
+- Corrigé (introduit pendant les lots 1 à 3, jamais publié) : la sortie d'un outil réduite à un nombre (« 42 ») était prise pour une barre de progression et supprimée ; `checks.compact(…, keep_numbers=True)`.
+- 119 tests dans `tests/test_tools.py` (dont faux xdotool, faux modules COM, serveurs TCP et Unix).
+
 ## [1.3.0] — 2026-11-28
 Outils tiers, Lot 3 : client MCP. Évolution : voir « Outils tiers » dans `CLAUDE.md`.
 - **Serveurs MCP** (menu Outils) : l'application se connecte à un serveur MCP en `stdio` (programme lancé sans shell, environnement nettoyé + variables fixes invisibles des agents) ou en `http` (JSON ou SSE, sans proxy ni redirection, adresse locale par défaut). « Découvrir les outils » les liste et les importe au registre (niveau « avec accord », aucun rôle tant que vous ne les attribuez pas).

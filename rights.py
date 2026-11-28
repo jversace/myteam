@@ -114,6 +114,8 @@ def tool_level(p, a, tool):
     if not (tool or {}).get("id") or not (r.get("tools") or {}).get(tool["id"]) or tool.get("enabled") is False:
         return NO
     lv = tool.get("level")
+    if tool.get("kind") == "gui" and lv == FREE:
+        return APPROVE                                       # le pilotage du bureau n'est jamais libre
     return lv if lv in (FREE, APPROVE, NO) else APPROVE
 
 

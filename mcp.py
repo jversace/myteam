@@ -334,7 +334,7 @@ def call_tool(srv, name, arguments, timeout=60, key=None):
         _handshake(s, min(timeout, 30))
         r = s.request("tools/call", {"name": name, "arguments": arguments}, timeout)
         err = bool(r.get("isError"))
-        res.update(ok=not err, rc=1 if err else 0, tail=checks.compact(result_text(r) or "(aucune sortie)", 2500))
+        res.update(ok=not err, rc=1 if err else 0, tail=checks.compact(result_text(r) or "(aucune sortie)", 2500, keep_numbers=True))
     except TimeoutError:
         res.update(timed_out=True, tail="[délai de %d s dépassé : appel MCP interrompu]" % timeout)
     except McpError as e:
