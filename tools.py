@@ -24,13 +24,14 @@ import urllib.parse
 import urllib.request
 
 import checks
+import mcp
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,39}$")
 PARAM_RE = re.compile(r"^[a-z][a-z0-9_]{0,29}$")
 PLACE_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 TYPES = {"texte": "text", "text": "text", "entier": "int", "int": "int", "chemin": "path", "path": "path", "choix": "choice", "choice": "choice"}
 TYPE_FR = {"text": "texte", "int": "entier", "path": "chemin", "choice": "choix"}
-KINDS = ("cli", "api")
+KINDS = ("cli", "api", "mcp")
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "[::1]")
 HEADER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,39}$")
@@ -125,10 +126,18 @@ def timeout_of(tool):
         return DEFAULT_TIMEOUT
 
 
-def def_hash(tool):
-    """Empreinte de ce qui détermine la commande exécutée : une demande approuvée n'est exécutée que si elle est inchangée."""
-    keys = ("kind", "command", "args_text", "params_text", "workdir", "timeout", "method", "url", "headers_text", "body_text", "remote")
-    return hashlib.sha256(json.dumps([str((tool or {}).get(k) or "") for k in keys], ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+def def_hash(tool, servers=()):
+    """Empreinte de ce qui détermine la commande exécutée : une demande approuvée n'est exécutée que si elle est inchangée.
+    Pour un outil MCP, la configuration de son serveur en fait partie."""
+    keys = ("kind", "command", "args_text", "params_text", "workdir", "timeout", "method", "url", "headers_text", "body_text", "remote", "server", "mcp_tool")
+    base = [str((tool or {}).get(k) or "") for k in keys]
+    if kind_of(tool) == "mcp":
+        base.append(mcp.server_hash(_server(tool, servers)))
+    return hashlib.sha256(json.dumps(base, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+
+
+def _server(tool, servers):
+    return next((x for x in (servers or ()) if x.get("id") == (tool or {}).get("server")), None)
 
 
 def _display(argv):
@@ -200,8 +209,8 @@ def _body_tokens(node):
     return []
 
 
-def validate_def(tool):
-    """{errors, warnings, risk, preview}. Contrôle statique d'un outil du registre, sans l'exécuter."""
+def validate_def(tool, servers=()):
+    """{errors, warnings, risk, preview}. Contrôle statique d'un outil du registre, sans l'exécuter. `servers` : serveurs MCP du registre (outils kind `mcp`)."""
     t = tool or {}
     errs, warns = [], []
     name = str(t.get("name") or "")
@@ -242,6 +251,24 @@ def validate_def(tool):
             elif meth != "GET":
                 level_risk, flags = "moyenne", ["requête %s : peut modifier des données de l'outil" % meth]
         preview = ("%s %s" % (meth, PLACE_RE.sub(lambda m: "<%s>" % m.group(1), str(t.get("url") or "")))) + ((" corps " + re.sub(r"\s+", " ", body)[:120]) if body else "")
+    elif kind == "mcp":
+        srv = _server(t, servers)
+        if not srv:
+            errs.append("serveur MCP introuvable (supprimé ?) : choisissez-en un dans « Serveurs MCP »")
+        else:
+            if srv.get("enabled") is False:
+                errs.append("le serveur MCP « %s » est désactivé" % srv.get("name"))
+            errs += ["serveur « %s » : %s" % (srv.get("name"), e) for e in mcp.server_errors(srv)]
+        mt = str(t.get("mcp_tool") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", mt):
+            errs.append("nom de l'outil MCP invalide « %s »" % mt[:40])
+        for p in params:
+            if p["type"] == "path":
+                errs.append("le paramètre « %s » : le type chemin n'existe pas pour un outil MCP" % p["name"])
+        used = set(names)                                   # les arguments sont envoyés tels quels : pas de modèle où les placer
+        if srv and not errs:
+            level_risk, flags = mcp.server_risk(srv)
+        preview = "MCP %s · %s(%s)" % ((srv or {}).get("name", "?"), mt, ", ".join("<%s>" % n for n in sorted(names)))
     else:
         errs += _command_errors(t.get("command"))
         args = parse_args(t.get("args_text"))
@@ -562,17 +589,54 @@ def run_api(call, timeout=DEFAULT_TIMEOUT, lock_id="api"):
 # ---------------------------------------------------------------------------------------------------------------- point d'entrée commun
 
 
+def build_mcp(tool, values, servers):
+    """Appel EXACT d'un outil MCP : {ok, error, server, name, arguments, display}. Mêmes validations de valeurs que les autres types ; entiers typés."""
+    bad = lambda m: {"ok": False, "error": m}
+    v = validate_def(tool, servers)
+    if v["errors"]:
+        return bad("outil mal configuré (%s) : signale-le à l'utilisateur" % "; ".join(v["errors"][:2]))
+    if not isinstance(values, dict):
+        return bad("« params » doit être un objet {\"nom\": \"valeur\"}")
+    params, _ = parse_params(tool.get("params_text"))
+    pm = {p["name"]: p for p in params}
+    extra = [k for k in values if k not in pm]
+    if extra:
+        return bad("paramètre(s) inconnu(s) : %s" % ", ".join(str(k)[:30] for k in extra))
+    args = {}
+    for p in params:
+        if p["name"] not in values or values[p["name"]] in (None, ""):
+            if p["required"]:
+                return bad("paramètre obligatoire manquant : %s" % p["name"])
+            continue
+        s_, e = _value(p, values[p["name"]], "", dash=False)
+        if e:
+            return bad(e)
+        args[p["name"]] = int(s_) if p["type"] == "int" else s_
+    srv = _server(tool, servers)
+    return {"ok": True, "server": srv, "name": tool["mcp_tool"], "arguments": args,
+            "display": "MCP %s · %s %s" % (srv["name"], tool["mcp_tool"], json.dumps(args, ensure_ascii=False)[:300])}
+
+
 def needs_workspace(tool):
     return kind_of(tool) == "cli"
 
 
-def prepare(tool, values, cwd="", roots=()):
-    """Appel validé d'un outil (CLI ou API) : {ok, error, display, …}."""
-    return build_call(tool, values) if kind_of(tool) == "api" else build_argv(tool, values, cwd, roots)
+def prepare(tool, values, cwd="", roots=(), servers=()):
+    """Appel validé d'un outil (CLI, API ou MCP) : {ok, error, display, …}."""
+    k = kind_of(tool)
+    return build_call(tool, values) if k == "api" else build_mcp(tool, values, servers) if k == "mcp" else build_argv(tool, values, cwd, roots)
 
 
 def execute(tool, b, key=None):
     """Exécute un appel préparé par `prepare`."""
     if kind_of(tool) == "api":
         return run_api(b, timeout_of(tool), lock_id=tool["id"])
+    if kind_of(tool) == "mcp":
+        lk = _lock_for(tool["id"])
+        if not lk.acquire(timeout=LOCK_WAIT):
+            return {"ok": False, "rc": -1, "secs": 0.0, "timed_out": False, "killed": False, "tail": "Outil occupé : un autre appel du même outil dure depuis plus de %d s." % LOCK_WAIT}
+        try:
+            return mcp.call_tool(b["server"], b["name"], b["arguments"], timeout_of(tool), key=key)
+        finally:
+            lk.release()
     return run(b["argv"], b["cwd"], timeout_of(tool), key=key, lock_id=tool["id"])

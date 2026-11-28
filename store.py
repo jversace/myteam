@@ -76,10 +76,12 @@ def _attach(st):
     """Donne à chaque projet (lecture seule, jamais écrit sur disque) des références `_roles` (rôles globaux) et `_tools` (registre d'outils) en lecture seule."""
     r = st.get("roles") if isinstance(st.get("roles"), list) else []
     tl = st.get("tools") if isinstance(st.get("tools"), list) else []      # registre d'outils global (voir tools.py)
+    ms = st.get("mcp_servers") if isinstance(st.get("mcp_servers"), list) else []      # serveurs MCP globaux (voir mcp.py)
     for p in st.get("projects", []) or []:
         if isinstance(p, dict):
             p["_roles"] = r
             p["_tools"] = tl
+            p["_mcp"] = ms
 
 
 def _strip(st):
@@ -88,6 +90,7 @@ def _strip(st):
             if isinstance(p, dict):
                 p.pop("_roles", None)
                 p.pop("_tools", None)
+                p.pop("_mcp", None)
 
 
 def wj(p, obj):  # écriture atomique : fichier temporaire puis remplacement

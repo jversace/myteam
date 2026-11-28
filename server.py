@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import engine
 import rights
 import skills
+import mcp
 import store
 import tools
 import version
@@ -172,7 +173,11 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/skills" or p.startswith("/api/skills/"):
             return self.out(200, skills.handle(u, "POST", p, {}, d))
         if p == "/api/tools/check":                        # contrôle statique des outils du registre (sans exécution) : erreurs, avertissements, vigilance, aperçu
-            return self.out(200, {"results": {str(t.get("id")): tools.validate_def(t) for t in (d.get("tools") or [])[:100] if isinstance(t, dict)}})
+            sv = [x for x in (d.get("servers") or [])[:50] if isinstance(x, dict)]
+            return self.out(200, {"results": {str(t.get("id")): tools.validate_def(t, sv) for t in (d.get("tools") or [])[:100] if isinstance(t, dict)},
+                                  "servers": {str(x.get("id")): mcp.server_errors(x) for x in sv}})
+        if p == "/api/mcp/discover":                       # liste les outils d'un serveur MCP (connexion de quelques secondes ; pour l'import dans le registre)
+            return self.out(200, mcp.discover(d.get("server") if isinstance(d.get("server"), dict) else {}))
         if p == "/api/job":
             engine.start(u, d)
             return self.out(200, {"ok": True})

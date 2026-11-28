@@ -4,6 +4,13 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.3.0] — 2026-11-28
+Outils tiers, Lot 3 : client MCP. Évolution : voir « Outils tiers » dans `CLAUDE.md`.
+- **Serveurs MCP** (menu Outils) : l'application se connecte à un serveur MCP en `stdio` (programme lancé sans shell, environnement nettoyé + variables fixes invisibles des agents) ou en `http` (JSON ou SSE, sans proxy ni redirection, adresse locale par défaut). « Découvrir les outils » les liste et les importe au registre (niveau « avec accord », aucun rôle tant que vous ne les attribuez pas).
+- **Outils de type MCP** : mêmes droits par rôle, mêmes niveaux, mêmes cartes d'approbation, mêmes étapes de workflow et même journal que les autres outils ; un agent n’ouvre jamais de session MCP et ne peut ni créer ni modifier un outil MCP ; une demande approuvée est annulée si son serveur a changé ; sortie du serveur signalée à l'agent comme donnée, jamais comme consigne ; interruption à l'arrêt d'un agent (stdio).
+- Route `POST /api/mcp/discover`, `POST /api/tools/check` étendue aux serveurs ; 95 tests dans `tests/test_tools.py` (faux serveurs MCP stdio et HTTP).
+- Documentation : note de sécurité d'exploitation (exécution de programmes par tout utilisateur connecté : fermer l'inscription si l'application est exposée).
+
 ## [1.2.0] — 2026-11-28
 Outils tiers, Lot 2. Évolution : voir « Outils tiers » dans `CLAUDE.md`.
 - **Type API** : un outil peut appeler une API HTTP installée sur la machine (méthode, adresse à `{paramètres}` encodés, corps JSON, en-têtes fixes saisis par l'utilisateur et invisibles des agents). Adresse locale par défaut, sans proxy ni redirection, réponse limitée ; utilisable aussi par les agents en mode GitHub (pas d'espace de travail requis).

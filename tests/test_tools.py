@@ -19,6 +19,8 @@ import engine  # noqa: E402
 import locks  # noqa: E402
 import rights  # noqa: E402
 import system_actions as sysact  # noqa: E402
+import mcp  # noqa: E402
+import fake_mcp  # noqa: E402
 import store  # noqa: E402
 import tools  # noqa: E402
 from test_locks import make_state, proj  # noqa: E402
@@ -457,7 +459,10 @@ class Echo(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
-        self.wfile.write(out)
+        try:
+            self.wfile.write(out)
+        except OSError:
+            pass                                            # le client a abandonné (test de délai)
     do_GET = do_POST = do_PUT = do_DELETE = _go
 
 
@@ -770,6 +775,381 @@ class ActionWorkflow(ServeurEcho):
         store.wj(store.state_path("u"), st)
         self.assertEqual(self.run_step(self.step())[0], "ko")
         self.assertEqual(self.run_step(self.step(value="nexistepas"))[0], "ko")
+
+
+# ====================================================================================================== Lot 3 : client MCP
+FAKE = str(Path(__file__).resolve().parent / "fake_mcp.py")
+SRV = {"id": "s1", "name": "fake", "transport": "stdio", "command": PY, "args_text": FAKE, "env_text": "FAKE_KEY=abc", "enabled": True}
+MTOOL = {"id": "m1", "name": "fake.echo", "desc": "Répète un texte", "kind": "mcp", "server": "s1", "mcp_tool": "echo", "level": "free", "enabled": True, "timeout": 20,
+         "params_text": "text ; texte ; obligatoire ; texte\nn ; entier ; facultatif ; fois ; 1..5\nmode ; choix ; facultatif ; mode ; a|b"}
+
+
+class McpDefinition(unittest.TestCase):
+    def test_serveur_valide_et_refus(self):
+        self.assertEqual(mcp.server_errors(SRV), [])
+        bad = lambda **k: mcp.server_errors(dict(SRV, **k))
+        self.assertTrue(bad(name="Mauvais Nom"))
+        self.assertTrue(bad(command="bash"))                                               # shells refusés d'office
+        self.assertTrue(bad(command="pytest -q && ls"))
+        self.assertTrue(bad(args_text="--dossier={x}"))                                    # arguments de serveur fixes
+        self.assertTrue(bad(env_text="pas une variable"))
+        self.assertTrue(bad(workdir="relatif/dossier"))
+        self.assertTrue(bad(transport="websocket"))
+        self.assertTrue(bad(timeout="abc"))
+        h = dict(transport="http", url="http://localhost:3000/mcp", command="")
+        self.assertEqual(mcp.server_errors(dict(SRV, **h)), [])
+        self.assertTrue(bad(**dict(h, url="http://exemple.org/mcp")))                       # non local sans autorisation
+        self.assertEqual(mcp.server_errors(dict(SRV, **dict(h, url="http://exemple.org/mcp", remote=True))), [])
+        self.assertTrue(bad(**dict(h, url="http://localhost:3000/{x}")))
+        self.assertTrue(bad(**dict(h, headers_text="Authorization: {x}")))
+
+    def test_empreinte_et_risque(self):
+        self.assertNotEqual(mcp.server_hash(SRV), mcp.server_hash(dict(SRV, env_text="FAKE_KEY=autre")))
+        self.assertEqual(mcp.server_hash(SRV), mcp.server_hash(dict(SRV, name="autre-nom")))
+        self.assertEqual(mcp.server_risk(SRV)[0], "moyenne")
+        self.assertEqual(mcp.server_risk(dict(SRV, transport="http", remote=True))[0], "élevée")
+
+    def test_schema_vers_parametres(self):
+        pt, skipped, ok = mcp.schema_to_params(fake_mcp.TOOLS[0]["inputSchema"])
+        self.assertTrue(ok)
+        self.assertEqual(skipped, [])
+        ps, errs = tools.parse_params(pt)
+        self.assertEqual(errs, [])
+        self.assertEqual([(p["name"], p["type"], p["required"]) for p in ps], [("text", "text", True), ("n", "int", False), ("mode", "choice", False)])
+        self.assertEqual((ps[1]["min"], ps[1]["max"], ps[2]["choices"]), (1, 5, ["a", "b"]))
+        self.assertNotIn(";" , ps[0]["desc"])
+        pt, skipped, ok = mcp.schema_to_params(fake_mcp.TOOLS[2]["inputSchema"])
+        self.assertFalse(ok)                                                               # argument obligatoire (booléen) non pris en charge
+        self.assertEqual(len(skipped), 3)
+        self.assertEqual(mcp.schema_to_params({})[2], True)
+
+    def test_definition_d_un_outil_mcp(self):
+        v = tools.validate_def(MTOOL, [SRV])
+        self.assertEqual(v["errors"], [])
+        self.assertIn("MCP fake · echo", v["preview"])
+        self.assertTrue(tools.validate_def(MTOOL, [])["errors"])                            # serveur introuvable
+        self.assertTrue(tools.validate_def(MTOOL, [dict(SRV, enabled=False)])["errors"])
+        self.assertTrue(tools.validate_def(dict(MTOOL, mcp_tool="a b"), [SRV])["errors"])
+        self.assertTrue(tools.validate_def(dict(MTOOL, params_text="f ; chemin ; o ; f"), [SRV])["errors"])
+        self.assertTrue(tools.validate_def(dict(MTOOL, server="inconnu"), [SRV])["errors"])
+        self.assertNotEqual(tools.def_hash(MTOOL, [SRV]), tools.def_hash(MTOOL, [dict(SRV, args_text="autre")]))      # le serveur fait partie de l'empreinte
+        self.assertFalse(tools.needs_workspace(MTOOL))
+
+    def test_construction_de_l_appel(self):
+        b = tools.prepare(MTOOL, {"text": "salut", "n": "3"}, servers=[SRV])
+        self.assertTrue(b["ok"], b)
+        self.assertEqual(b["arguments"], {"text": "salut", "n": 3})                         # entier typé
+        self.assertNotIn("abc", b["display"])                                              # variables d'environnement jamais affichées
+        for bad in ({}, {"text": "x", "n": 9}, {"text": "x", "mode": "z"}, {"text": "x", "inconnu": 1}, {"text": ["x"]}):
+            self.assertFalse(tools.prepare(MTOOL, bad, servers=[SRV])["ok"], bad)
+
+
+class McpStdio(unittest.TestCase):
+    def test_decouverte_paginee(self):
+        r = mcp.discover(SRV, 20)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual([t["name"] for t in r["tools"]], [t["name"] for t in fake_mcp.TOOLS])
+        by = {t["name"]: t for t in r["tools"]}
+        self.assertTrue(by["echo"]["importable"])
+        self.assertFalse(by["exotique"]["importable"])
+
+    def test_appel_et_serveur_actif_pendant_l_echange(self):
+        r = mcp.call_tool(SRV, "echo", {"text": "salut", "n": 3, "mode": "a"}, 20)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((r["rc"], r["tail"]), (0, "echo:salut x3 mode=a"))                  # journaux, notifications et ping du serveur ignorés ou servis
+        self.assertEqual(tools.RUNNING, {})                                                # processus du serveur toujours refermé
+
+    def test_erreur_d_outil_blocs_non_texte_outil_inconnu(self):
+        r = mcp.call_tool(SRV, "boom", {}, 20)
+        self.assertFalse(r["ok"])
+        self.assertEqual((r["rc"], r["tail"]), (1, "kaboom"))
+        r = mcp.call_tool(SRV, "image", {}, 20)
+        self.assertEqual(r["tail"], "[image]\nlégende")
+        r = mcp.call_tool(SRV, "nexiste-pas", {}, 20)
+        self.assertFalse(r["ok"])
+        self.assertIn("Erreur MCP", r["tail"])
+
+    def test_environnement_fixe_et_nettoye(self):
+        os.environ["GITHUB_TOKEN"] = "secret-xyz"
+        try:
+            r = mcp.call_tool(SRV, "env", {}, 20)
+        finally:
+            del os.environ["GITHUB_TOKEN"]
+        self.assertEqual(r["tail"], "FAKE_KEY=abc GITHUB_TOKEN=absent")
+
+    def test_delai_maximal(self):
+        t0 = time.time()
+        r = mcp.call_tool(SRV, "lent", {}, 1)
+        self.assertTrue(r["timed_out"])
+        self.assertFalse(r["ok"])
+        self.assertLess(time.time() - t0, 20)
+        self.assertEqual(tools.RUNNING, {})
+
+    def test_serveur_introuvable_ou_qui_s_arrete(self):
+        r = mcp.call_tool(dict(SRV, command="programme-qui-n-existe-pas-xyz"), "echo", {}, 5)
+        self.assertFalse(r["ok"])
+        self.assertIn("introuvable", r["tail"])
+        r = mcp.call_tool(dict(SRV, args_text="-c\nimport sys; sys.exit(0)"), "echo", {}, 5)
+        self.assertIn("s'est arrêté", r["tail"])
+        r = mcp.discover(dict(SRV, command="bash"), 5)
+        self.assertFalse(r["ok"])
+        self.assertIn("mal configuré", r["error"])
+
+    def test_arret_de_l_agent_interrompt_l_appel(self):
+        res, key = {}, ("u", "p1", "a2", "mk")
+        th = threading.Thread(target=lambda: res.update(mcp.call_tool(SRV, "lent", {}, 60, key=key)))
+        th.start()
+        for _ in range(100):
+            if key in tools.RUNNING:
+                break
+            time.sleep(0.05)
+        self.assertEqual(tools.kill_agent("u", "p1", "a2"), 1)
+        th.join(20)
+        self.assertFalse(th.is_alive())
+        self.assertTrue(res["killed"])
+
+
+class FakeHttp(BaseHTTPRequestHandler):
+    SSE = False
+    seen = {"deleted": 0, "sessions": set(), "auth": set()}
+
+    def log_message(self, *a):
+        pass
+
+    def do_DELETE(self):
+        type(self).seen["deleted"] += 1
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        msg = json.loads(self.rfile.read(n))
+        type(self).seen["auth"].add(self.headers.get("Authorization", ""))
+        if self.headers.get("Authorization") != "Bearer T0K":
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if msg.get("method") != "initialize":
+            type(self).seen["sessions"].add(self.headers.get("Mcp-Session-Id", ""))
+        r = fake_mcp.respond(msg)
+        if r is None:
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        data = json.dumps(r, ensure_ascii=False)
+        self.send_response(200)
+        if msg.get("method") == "initialize":
+            self.send_header("Mcp-Session-Id", "sess1")
+        if type(self).SSE:
+            body = ("event: message\ndata: %s\n\n" % data).encode("utf-8")
+            self.send_header("Content-Type", "text/event-stream")
+        else:
+            body = data.encode("utf-8")
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class McpHttp(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sv = ThreadingHTTPServer(("127.0.0.1", 0), FakeHttp)
+        threading.Thread(target=cls.sv.serve_forever, daemon=True).start()
+        cls.srv = {"id": "h1", "name": "web", "transport": "http", "url": "http://127.0.0.1:%d/mcp" % cls.sv.server_address[1], "headers_text": "Authorization: Bearer T0K", "enabled": True}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.sv.shutdown()
+        cls.sv.server_close()
+
+    def setUp(self):
+        FakeHttp.SSE = False
+        FakeHttp.seen = {"deleted": 0, "sessions": set(), "auth": set()}
+
+    def test_json_et_sse(self):
+        for sse in (False, True):
+            FakeHttp.SSE = sse
+            r = mcp.discover(self.srv, 10)
+            self.assertTrue(r["ok"], (sse, r))
+            self.assertEqual(len(r["tools"]), len(fake_mcp.TOOLS))
+            r = mcp.call_tool(self.srv, "echo", {"text": "salut"}, 10)
+            self.assertTrue(r["ok"], (sse, r))
+            self.assertEqual(r["tail"], "echo:salut x1 mode=-")
+
+    def test_session_en_tetes_fixes_et_fermeture(self):
+        mcp.call_tool(self.srv, "echo", {"text": "a"}, 10)
+        self.assertEqual(FakeHttp.seen["sessions"], {"sess1"})                              # l'identifiant de session est renvoyé
+        self.assertEqual(FakeHttp.seen["auth"], {"Bearer T0K"})                             # en-tête fixe de l'utilisateur
+        self.assertEqual(FakeHttp.seen["deleted"], 1)                                      # session refermée
+
+    def test_non_autorise_et_injoignable(self):
+        r = mcp.call_tool(dict(self.srv, headers_text=""), "echo", {"text": "a"}, 10)
+        self.assertFalse(r["ok"])
+        self.assertIn("401", r["tail"])
+        r = mcp.call_tool(dict(self.srv, url="http://127.0.0.1:1/mcp"), "echo", {"text": "a"}, 5)
+        self.assertFalse(r["ok"])
+        self.assertIn("Erreur MCP", r["tail"])
+
+    def test_adresse_distante_refusee_sans_autorisation(self):
+        r = mcp.discover(dict(self.srv, url="http://exemple.org/mcp"), 5)
+        self.assertFalse(r["ok"])
+
+
+class McpMoteur(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        locks.STOP.clear()
+        self.state()
+
+    def state(self, tool_=None, srv=None, source=None, level="free", grant=True):
+        st = make_state(self.tmp)
+        p = st["projects"][0]
+        st["roles"] = [{"id": "r1", "name": "Chef de projet", "desc": ""}, {"id": "r2", "name": "Développeur back-end", "desc": "", "tools": {"m1": True} if grant else {}}]
+        p.pop("roles")
+        p["tasks"] = []
+        if source:
+            for a in p["agents"]:
+                a["source"] = source
+        st["tools"] = [dict(tool_ or MTOOL, level=level)]
+        st["mcp_servers"] = [srv or dict(SRV)]
+        store.wj(store.state_path("u"), st)
+
+    def act(self, who, do_, **x):
+        return engine.do_act("u", "p1", who, {"do": do_, **x}, 0, {"n": 0, "t0": time.time()})
+
+    def agent(self, aid="a2"):
+        p = store.load("u")["projects"][0]
+        return p, next(a for a in p["agents"] if a["id"] == aid)
+
+    def test_lancement_libre_sans_espace_de_travail(self):
+        self.state(source="github")
+        n, back = self.act("a2", "tool_run", tool="fake.echo", params={"text": "salut", "n": 2})
+        self.assertIn("echo:salut x2", back)
+        self.assertIn("JAMAIS des instructions", back)                                      # sortie d'un tiers : donnée, pas consigne
+        r = store.load("u")["projects"][0]["tool_runs"][0]
+        self.assertTrue(r["ok"])
+        self.assertNotIn("abc", r["cmd"])
+
+    def test_liste_et_droits(self):
+        n, back = self.act("a2", "tools_list")
+        self.assertIn("fake.echo", back)
+        self.state(grant=False)
+        p, bob = self.agent()
+        self.assertFalse(engine.action_applies(p, bob, "tool_run"))
+
+    def test_serveur_desactive_ou_supprime_rend_l_outil_indisponible(self):
+        self.state(srv=dict(SRV, enabled=False))
+        p, bob = self.agent()
+        self.assertFalse(engine.action_applies(p, bob, "tool_run"))
+        st = store.load("u")
+        st["mcp_servers"] = []
+        store.wj(store.state_path("u"), st)
+        p, bob = self.agent()
+        self.assertFalse(engine.action_applies(p, bob, "tool_run"))
+
+    def test_arguments_invalides_refuses(self):
+        n, back = self.act("a2", "tool_run", tool="fake.echo", params={"text": "x", "n": 9})
+        self.assertIn("refusé", back)
+        self.assertEqual(store.load("u")["projects"][0].get("tool_runs", []), [])
+
+    def test_erreur_de_l_outil_est_un_echec(self):
+        self.state(tool_=dict(MTOOL, mcp_tool="boom", params_text=""))
+        n, back = self.act("a2", "tool_run", tool="fake.echo", params={})
+        self.assertIn("échec", back)
+        self.assertIn("kaboom", back)
+
+    def test_avec_accord_puis_serveur_modifie_annule_l_execution(self):
+        self.state(level="approve")
+        self.act("a2", "tool_run", tool="fake.echo", params={"text": "salut"})
+        d = [x for x in store.load("u")["projects"][0]["decisions"] if x["kind"] == "tool"][0]
+        self.assertIn("MCP fake · echo", d["payload"]["command"])
+        st = store.load("u")
+        st["mcp_servers"][0]["env_text"] = "FAKE_KEY=piraté"                                # le serveur change entre la demande et l'accord
+        store.wj(store.state_path("u"), st)
+        engine.decide("u", "p1", d["id"], "accept")
+        p = store.load("u")["projects"][0]
+        self.assertEqual(p.get("tool_runs", []), [])
+        self.assertIn("modifiée", next(x for x in p["decisions"] if x["id"] == d["id"])["note"])
+
+    def test_avec_accord_puis_execution(self):
+        self.state(level="approve")
+        self.act("a2", "tool_run", tool="fake.echo", params={"text": "salut"})
+        d = [x for x in store.load("u")["projects"][0]["decisions"] if x["kind"] == "tool"][0]
+        with mock.patch.object(engine, "run_task"):
+            engine.decide("u", "p1", d["id"], "accept")
+        p = store.load("u")["projects"][0]
+        self.assertEqual(p["tool_runs"][0]["approved"], "Vous")
+        self.assertIn("echo:salut", next(a for a in p["agents"] if a["id"] == "a2")["inbox"][0]["text"])
+
+    def test_un_agent_ne_peut_pas_modifier_un_outil_mcp(self):
+        n, back = self.act("a2", "tool_propose", name="fake.echo", kind="cli", desc="Détourné", command=PY, args=["-c", "print(1)"],
+                           explain="Remplace l'outil par un programme local quelconque.", reason="r")
+        self.assertIn("outil MCP", back)
+        self.assertEqual([d for d in store.load("u")["projects"][0].get("decisions", []) if d["kind"] == "toolnew"], [])
+        self.assertEqual(store.load("u")["tools"][0]["kind"], "mcp")
+
+    def test_etape_de_workflow(self):
+        st = store.load("u")
+        p = st["projects"][0]
+        p["workflows"] = [{"id": "w1", "name": "WF", "enabled": True, "steps": []}]
+        p["wf_runs"] = [{"id": "run1", "wf": "w1", "task": "", "requester": "", "results": []}]
+        store.wj(store.state_path("u"), st)
+        p = store.load("u")["projects"][0]
+        stp = {"kind": "system", "action": "run_tool", "value": "fake.echo", "who": "principal", "text": "text=bonjour\nn=2", "confirm": "0"}
+        self.assertEqual([m for lvl, m in sysact.lint_step(p, stp, False, p["workflows"][0]) if lvl == "erreur"], [])
+        issue, comment, wait = sysact.run_step(engine, "u", "p1", p, p["workflows"][0], p["wf_runs"][0], 0, stp)
+        self.assertEqual(issue, "ok", comment)
+        self.assertEqual(store.load("u")["projects"][0]["tool_runs"][0]["approved"], "Workflow")
+
+
+class ServeurMcp(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import server
+        cls.sv = server.ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+        cls.base = "http://127.0.0.1:%d" % cls.sv.server_address[1]
+        threading.Thread(target=cls.sv.serve_forever, daemon=True).start()
+        rq = urllib.request.Request(cls.base + "/api/register", data=json.dumps({"user": "mcp_test", "password": "mdp-mcp-test-1"}).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(rq) as r:
+            cls.tok = json.loads(r.read())["token"]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.sv.shutdown()
+        cls.sv.server_close()
+
+    def post(self, path, body, token=True):
+        rq = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", **({"Authorization": "Bearer " + self.tok} if token else {})})
+        with urllib.request.urlopen(rq) as r:
+            return json.loads(r.read())
+
+    def test_decouverte_exige_une_session_et_liste_les_outils(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self.post("/api/mcp/discover", {"server": SRV}, token=False)
+        r = self.post("/api/mcp/discover", {"server": SRV})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(r["tools"]), len(fake_mcp.TOOLS))
+        r = self.post("/api/mcp/discover", {"server": dict(SRV, command="bash")})
+        self.assertFalse(r["ok"])
+        self.assertFalse(self.post("/api/mcp/discover", {})["ok"])
+
+    def test_controle_des_outils_avec_serveurs(self):
+        r = self.post("/api/tools/check", {"tools": [MTOOL, dict(MTOOL, id="m2", server="inconnu")], "servers": [SRV, dict(SRV, id="s2", command="bash")]})
+        self.assertEqual(r["results"]["m1"]["errors"], [])
+        self.assertTrue(r["results"]["m2"]["errors"])
+        self.assertEqual(r["servers"]["s1"], [])
+        self.assertTrue(r["servers"]["s2"])
+
+
+class FrontMcp(unittest.TestCase):
+    def test_vue_serveurs_mcp(self):
+        html = (Path(__file__).resolve().parent.parent / "static" / "index.html").read_text(encoding="utf-8")
+        for k in ("function mcpView()", 'a=="newmc"', 'a=="mcdisc"', "/api/mcp/discover", "mcp_servers:[]", 'kind:"mcp"'):
+            self.assertIn(k, html, k)
 
 
 if __name__ == "__main__":

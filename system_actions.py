@@ -255,7 +255,7 @@ def _lint_tool(p, st):
     t = _tool(p, st.get("value"))
     if not t:
         return [("erreur", "Outil introuvable dans le registre : %s." % (st.get("value") or "—"))]
-    out = [("erreur", "L’outil « %s » : %s" % (t["name"], e)) for e in tools.validate_def(t)["errors"]]
+    out = [("erreur", "L’outil « %s » : %s" % (t["name"], e)) for e in tools.validate_def(t, rights.mcp_of(p))["errors"]]
     if t.get("enabled") is False or tools.level_of(t) == "no":
         out.append(("erreur", "L’outil « %s » est désactivé ou interdit." % t["name"]))
     if tools.level_of(t) == "approve" and not needs_confirm(st):
@@ -764,7 +764,7 @@ def _run_tool(E, u, pid, p, wf, run, st):
         cwd, roots, err = E.tool_cwd(u, pid, p, a)
         if err:
             raise Err(409, err)
-    b = tools.prepare(t, _tool_params(render(st.get("text"), p, run)), cwd, roots)
+    b = tools.prepare(t, _tool_params(render(st.get("text"), p, run)), cwd, roots, rights.mcp_of(p))
     if not b["ok"]:
         raise Err(400, b["error"])
     _note, _text, res = E.tool_exec(u, pid, p, a, t, b, "workflow « %s »" % wf.get("name", ""), "Workflow", want_res=True)

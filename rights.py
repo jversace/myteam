@@ -101,6 +101,11 @@ def tools_of(p):
     return p.get("_tools") or []
 
 
+def mcp_of(p):
+    """Serveurs MCP globaux (`_mcp`, rattachés au chargement) : jamais modifiables par un agent."""
+    return p.get("_mcp") or []
+
+
 def tool_level(p, a, tool):
     """Niveau d'usage d'un outil par un agent : `free`, `approve` (accord de l'utilisateur à chaque lancement) ou `no`.
     Il faut À LA FOIS que le rôle de l'agent y ait droit (`role.tools[id]`) et que l'outil soit activé ; le niveau de l'outil (libre / avec accord /
