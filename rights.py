@@ -8,14 +8,14 @@ from datetime import datetime
 from store import Err
 import rulebook
 
-CAPS = ["subtask", "task_top", "module", "bug", "bug_update", "bug_verify", "mr_review", "link", "check"]
+CAPS = ["subtask", "task_top", "module", "bug", "bug_update", "bug_verify", "mr_review", "link", "check", "tool"]
 FREE, APPROVE, NO = "free", "approve", "no"
 MAX_TASK_DEPTH = 4
 STATUS = ("à faire", "en cours", "en attente", "à vérifier", "terminée")
 BUG_STATUS = ("ouvert", "en correction", "corrigé", "vérifié", "rouvert")
 BUG_CLOSED = ("vérifié", "résolu")        # « résolu » : ancien statut conservé
 
-BASE_CAPS = _BASE = {"subtask": FREE, "task_top": NO, "module": NO, "bug": FREE, "bug_update": FREE, "bug_verify": NO, "mr_review": NO, "link": FREE, "check": APPROVE}
+BASE_CAPS = _BASE = {"subtask": FREE, "task_top": NO, "module": NO, "bug": FREE, "bug_update": FREE, "bug_verify": NO, "mr_review": NO, "link": FREE, "check": APPROVE, "tool": APPROVE}
 # Capacités par défaut des rôles standard : source unique, servie à l'interface avec l'état (GET /api/state : defcaps, defbase)
 DEFAULT_CAPS = {
     "Chef de projet": {**_BASE, "task_top": APPROVE, "module": APPROVE, "bug_verify": FREE, "mr_review": FREE},
@@ -24,14 +24,15 @@ DEFAULT_CAPS = {
     "Développeur front-end": dict(_BASE),
     "Testeur QA": {**_BASE, "task_top": APPROVE, "bug_verify": FREE, "mr_review": FREE},
     "DevOps": dict(_BASE),
-    "Rédacteur technique": {**_BASE, "bug": NO, "bug_update": NO, "check": NO},
+    "Rédacteur technique": {**_BASE, "bug": NO, "bug_update": NO, "check": NO, "tool": NO},
 }
 CAP_TXT = {"subtask": "Créer des sous-tâches (sous les tâches dont tu es responsable)",
            "task_top": "Créer des tâches de premier niveau", "module": "Créer des modules",
            "bug": "Déclarer des bugs", "bug_update": "Faire évoluer les bugs (en correction, corrigé)",
            "bug_verify": "Vérifier ou rouvrir un bug",
            "mr_review": "Valider (fusionner) ou refuser les merge requests des autres agents", "link": "Associer tâches et bugs à des modules",
-           "check": "Proposer des contrôles automatiques (tests, lint) : toujours soumis à l'approbation de l'utilisateur"}
+           "check": "Proposer des contrôles automatiques (tests, lint) : toujours soumis à l'approbation de l'utilisateur",
+           "tool": "Proposer des outils tiers (programme ou API locale) : toujours soumis à l'approbation de l'utilisateur, qui décide aussi qui peut s'en servir"}
 LV_TXT = {FREE: "libre", APPROVE: "soumis à validation (tu proposes, l'utilisateur décide)", NO: "interdit"}
 AUTONOMY_TXT = {"prudent": "prudent (toute création est soumise à validation)",
                 "balanced": "équilibré", "auto": "autonome (seules les décisions structurantes remontent)"}
@@ -79,7 +80,7 @@ def level(p, a, cap, main=False):
     if c is None and cap == "mr_review":             # rôles créés avant ce droit : on reprend « vérifier un bug »
         c = (a.get("caps") or {}).get("bug_verify") or (r.get("caps") or {}).get("bug_verify")
     c = c or DEFAULT_CAPS.get(r.get("name"), _BASE).get(cap, NO)
-    if cap == "check":                               # une commande de contrôle n'est JAMAIS activée par un agent : proposition soumise, ou interdite
+    if cap in ("check", "tool"):                     # une commande ou un outil n'est JAMAIS activé par un agent n'est JAMAIS activée par un agent : proposition soumise, ou interdite
         return NO if c == NO else APPROVE
     if cap == "mr_review":                           # validation : libre ou interdite (pas de niveau « soumis à validation »)
         return FREE if main or c == FREE else NO
@@ -93,6 +94,29 @@ def level(p, a, cap, main=False):
     if au == "auto" and c == APPROVE and cap in ("task_top", "module"):
         c = FREE
     return c
+
+
+def tools_of(p):
+    """Registre d'outils global (`_tools`, rattaché au chargement) : jamais modifiable par un agent."""
+    return p.get("_tools") or []
+
+
+def mcp_of(p):
+    """Serveurs MCP globaux (`_mcp`, rattachés au chargement) : jamais modifiables par un agent."""
+    return p.get("_mcp") or []
+
+
+def tool_level(p, a, tool):
+    """Niveau d'usage d'un outil par un agent : `free`, `approve` (accord de l'utilisateur à chaque lancement) ou `no`.
+    Il faut À LA FOIS que le rôle de l'agent y ait droit (`role.tools[id]`) et que l'outil soit activé ; le niveau de l'outil (libre / avec accord /
+    interdit) s'applique ensuite : le plus strict l'emporte. Aucun outil par défaut, même pour l'agent principal."""
+    r = by_id(roles_of(p), a.get("role")) or {}
+    if not (tool or {}).get("id") or not (r.get("tools") or {}).get(tool["id"]) or tool.get("enabled") is False:
+        return NO
+    lv = tool.get("level")
+    if tool.get("kind") == "gui" and lv == FREE:
+        return APPROVE                                       # le pilotage du bureau n'est jamais libre
+    return lv if lv in (FREE, APPROVE, NO) else APPROVE
 
 
 def rights_text(p, a, main=False):

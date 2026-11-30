@@ -9,6 +9,10 @@ Les agents travaillent **côté serveur** : un travail lancé continue même si 
 
 Le numéro de version (`MAJEUR.MINEUR.CORRECTIF`) est affiché dans le titre de l'application et dans le menu « À propos ». Historique : [CHANGELOG.md](CHANGELOG.md). Branche `main` = versions publiées (tags `vX.Y.Z`), branche `DEV` = corrections et évolutions en cours.
 
+## Manuel utilisateur
+
+Un manuel complet (interface, mécanismes, cas d'usage, conseils d'économie de tokens, dépannage) est disponible : [docs/MANUEL.md](docs/MANUEL.md). Il est aussi accessible depuis le menu « À propos » de l'application.
+
 ## Installation sur Windows 11
 
 1. **Installer Python 3.10 ou plus** (PowerShell) :

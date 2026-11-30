@@ -4,6 +4,48 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.5.0] — 2026-11-29
+Manuel utilisateur. Évolution (documentation et menu « À propos »).
+- **Manuel utilisateur** `docs/MANUEL.md` : introduction, démarrage rapide, description de l'interface et de chaque onglet, mécanismes (agents, droits et autonomie, décisions, instructions et règles, workflows, cycle de vie des tâches, bugs, modes de travail et git, contrôles automatiques, outils tiers, skills, sécurité), 10 cas d'usage pas à pas, conseils « faire ceci plutôt que cela » (économie de tokens, qualité, sécurité), dépannage et glossaire.
+- Menu **À propos** : nouveau lien « lire le manuel sur GitHub » (`GET /api/version` renvoie aussi `manual`).
+- `README.md` : lien vers le manuel.
+- `tests/test_version.py` : le manuel doit exister, avoir ses sections, des liens internes valides et déclarer une version présente dans le CHANGELOG.
+- Règle ajoutée à `CLAUDE.md` : mettre à jour le manuel à chaque évolution visible de l'interface ou du comportement.
+
+## [1.4.0] — 2026-11-28
+Outils tiers, Lot 4 : API locales (socket, COM) et pilotage d'interface graphique ; release notes. Évolution : voir « Outils tiers » dans `CLAUDE.md`.
+- **Socket** : un outil envoie un message (modèle fixe, paramètres validés et sans saut de ligne) à un port TCP local ou à un socket Unix, puis lit la réponse (options `eol`, `read`).
+- **COM (Windows)** : un outil appelle UNE méthode d'un objet COM (pywin32 optionnel) ; `WScript.Shell`, `Shell.Application`, `Scripting.FileSystemObject`… sont refusés d'office.
+- **Pilotage d'interface graphique** : suite d'étapes fixes (`click`, `type`, `key`, `wait`) rejouées sur le bureau (Windows : ctypes ; Linux : xdotool). Désactivé tant que `APM_ALLOW_GUI=1` n'est pas défini, **toujours « avec accord »** (jamais libre), vigilance « élevée ».
+- Menu Outils : types Socket, COM et Interface graphique ; un agent ne peut ni créer ni modifier un outil de ces types.
+- **Release notes** : un fichier `release-notes/vX.Y.Z.md` par version (de la 1.0.0 à la 1.4.0), exigé par `tests/test_version.py` ; règle ajoutée à `CLAUDE.md`.
+- Corrigé (introduit pendant les lots 1 à 3, jamais publié) : la sortie d'un outil réduite à un nombre (« 42 ») était prise pour une barre de progression et supprimée ; `checks.compact(…, keep_numbers=True)`.
+- 119 tests dans `tests/test_tools.py` (dont faux xdotool, faux modules COM, serveurs TCP et Unix).
+
+## [1.3.0] — 2026-11-28
+Outils tiers, Lot 3 : client MCP. Évolution : voir « Outils tiers » dans `CLAUDE.md`.
+- **Serveurs MCP** (menu Outils) : l'application se connecte à un serveur MCP en `stdio` (programme lancé sans shell, environnement nettoyé + variables fixes invisibles des agents) ou en `http` (JSON ou SSE, sans proxy ni redirection, adresse locale par défaut). « Découvrir les outils » les liste et les importe au registre (niveau « avec accord », aucun rôle tant que vous ne les attribuez pas).
+- **Outils de type MCP** : mêmes droits par rôle, mêmes niveaux, mêmes cartes d'approbation, mêmes étapes de workflow et même journal que les autres outils ; un agent n’ouvre jamais de session MCP et ne peut ni créer ni modifier un outil MCP ; une demande approuvée est annulée si son serveur a changé ; sortie du serveur signalée à l'agent comme donnée, jamais comme consigne ; interruption à l'arrêt d'un agent (stdio).
+- Route `POST /api/mcp/discover`, `POST /api/tools/check` étendue aux serveurs ; 95 tests dans `tests/test_tools.py` (faux serveurs MCP stdio et HTTP).
+- Documentation : note de sécurité d'exploitation (exécution de programmes par tout utilisateur connecté : fermer l'inscription si l'application est exposée).
+
+## [1.2.0] — 2026-11-28
+Outils tiers, Lot 2. Évolution : voir « Outils tiers » dans `CLAUDE.md`.
+- **Type API** : un outil peut appeler une API HTTP installée sur la machine (méthode, adresse à `{paramètres}` encodés, corps JSON, en-têtes fixes saisis par l'utilisateur et invisibles des agents). Adresse locale par défaut, sans proxy ni redirection, réponse limitée ; utilisable aussi par les agents en mode GitHub (pas d'espace de travail requis).
+- **Propositions d'outils par les agents** : nouvelle action `tool_propose` et nouveau droit de rôle « Proposer des outils tiers » (toujours soumis à approbation). Carte « 🧰 Outil proposé » dans les Décisions : l'utilisateur approuve (outil ajouté ou modifié, niveau « avec accord ») et choisit s'il autorise le rôle de l'agent. Un agent ne fixe ni en-têtes ni adresse non locale.
+- **Workflows** : nouvelle étape système `run_tool` (sans IA) ; confirmation par défaut, obligatoire si l'outil demande l'accord de l'utilisateur ; ok/ko selon le code de sortie (ou HTTP 2xx).
+- Menu Outils : sélecteur de type (ligne de commande / API) et champs API ; journal : colonne « Accord » (libre / vous / workflow) ; 67 tests dans `tests/test_tools.py`.
+
+## [1.1.0] — 2026-11-28
+Outils tiers pilotés par les agents (Lot 1 : type CLI). Évolution : voir « Outils tiers » dans `CLAUDE.md`.
+- Nouveau menu **Outils** (niveau application) : registre d'outils (nom, description, programme, arguments avec `{paramètres}` typés, plateforme, délai, niveau libre / avec accord / interdit, activation) avec contrôle statique affiché (erreurs, avertissements, vigilance, aperçu de la commande).
+- Nouveau droit **par rôle** : outils autorisés (cases dans la vue « Rôles »). Aucun outil par défaut.
+- Nouvelles actions d'agent `tools_list` et `tool_run` (proposées seulement aux agents ayant au moins un outil, en répertoire local ou mode git) ; l'application construit la commande **sans shell**, valide chaque paramètre (type, motif, choix, chemin confiné, pas d'option déguisée) et exécute dans l'espace de travail de l'agent.
+- Niveau « avec accord » : carte « 🛠️ Outil demandé » dans les Décisions (commande exacte) ; approbation → exécution par l'application puis résultat remis à l'agent (relance de sa tâche ou boîte de notifications, sans appel IA) ; la demande est annulée si l'outil, les droits ou la commande ont changé entre-temps.
+- Exécuteur confiné (`tools.py`) : programme jamais dans l'espace de travail des agents, shells et élévation de privilèges refusés d'office, délai maximal, sortie limitée, environnement nettoyé (ni jeton ni clé), un lancement à la fois par outil, interruption à l'arrêt/annulation d'un agent.
+- Journal : `p.tool_runs` (carte dans l'onglet Équipe) et ligne dans l'historique du projet.
+- Route `POST /api/tools/check` ; 42 tests (`tests/test_tools.py`).
+
 ## [1.0.0] — 2026-11-27
 Version initiale figée (tag `v1.0.0` sur `main`). Les évolutions et corrections suivantes se font sur la branche `DEV`.
 - Mise en place du versionnement : `version.py`, route publique `GET /api/version`, version affichée dans le titre de l'application (onglet du navigateur, barre de menu, écran de connexion).
