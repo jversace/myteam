@@ -4,6 +4,14 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.5.0] — 2026-11-29
+Manuel utilisateur. Évolution (documentation et menu « À propos »).
+- **Manuel utilisateur** `docs/MANUEL.md` : introduction, démarrage rapide, description de l'interface et de chaque onglet, mécanismes (agents, droits et autonomie, décisions, instructions et règles, workflows, cycle de vie des tâches, bugs, modes de travail et git, contrôles automatiques, outils tiers, skills, sécurité), 10 cas d'usage pas à pas, conseils « faire ceci plutôt que cela » (économie de tokens, qualité, sécurité), dépannage et glossaire.
+- Menu **À propos** : nouveau lien « lire le manuel sur GitHub » (`GET /api/version` renvoie aussi `manual`).
+- `README.md` : lien vers le manuel.
+- `tests/test_version.py` : le manuel doit exister, avoir ses sections, des liens internes valides et déclarer une version présente dans le CHANGELOG.
+- Règle ajoutée à `CLAUDE.md` : mettre à jour le manuel à chaque évolution visible de l'interface ou du comportement.
+
 ## [1.4.0] — 2026-11-28
 Outils tiers, Lot 4 : API locales (socket, COM) et pilotage d'interface graphique ; release notes. Évolution : voir « Outils tiers » dans `CLAUDE.md`.
 - **Socket** : un outil envoie un message (modèle fixe, paramètres validés et sans saut de ligne) à un port TCP local ou à un socket Unix, puis lit la réponse (options `eol`, `read`).

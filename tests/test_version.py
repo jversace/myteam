@@ -39,6 +39,32 @@ class Numero(unittest.TestCase):
             for h in ("## En bref", "## Nouveautés", "## À savoir avant de mettre à jour", "## Mise à jour", "## Limites connues"):
                 self.assertIn(h, body, "%s : section « %s » manquante" % (f.name, h))
 
+    def test_manuel_utilisateur(self):
+        """Le manuel `docs/MANUEL.md` existe, a la structure attendue, ses liens internes sont valides et il déclare une version connue du CHANGELOG."""
+        f = ROOT / "docs" / "MANUEL.md"
+        self.assertTrue(f.exists(), "docs/MANUEL.md manquant")
+        body = f.read_text(encoding="utf-8")
+        self.assertTrue(body.startswith("# Manuel utilisateur de myTeam"))
+        for h in ("## 1. Introduction", "## 2. Démarrage rapide", "## 3. L'interface et ses contrôles", "## 4. Comment ça marche : les mécanismes", "## 5. Cas d'usage pas à pas",
+                  "## 6. Conseils : faire ceci plutôt que cela", "## 7. Dépannage", "## 8. Glossaire"):
+            self.assertIn(h, body, "section manquante : " + h)
+        m = re.search(r"\*\*Version du manuel : (\d+\.\d+\.\d+)\*\*", body)
+        self.assertIsNotNone(m, "« Version du manuel : X.Y.Z » manquante")
+        changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn("## [%s]" % m.group(1), changelog, "la version du manuel n'existe pas dans le CHANGELOG")
+        slug = lambda h: re.sub(r"[^\w\- ]", "", h.strip().lower()).replace(" ", "-")
+        anchors = {slug(re.sub(r"^#+\s*", "", l)) for l in body.splitlines() if re.match(r"^#{1,6} ", l)}
+        for a in re.findall(r"\]\(#([^)]+)\)", body):
+            self.assertIn(a, anchors, "lien interne cassé : #" + a)
+        for p in re.findall(r"\]\((\.\./[^)#]+)", body):
+            self.assertTrue((ROOT / "docs" / p).resolve().exists(), "fichier lié introuvable : " + p)
+
+    def test_lien_du_manuel_dans_a_propos(self):
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Manuel utilisateur", html)
+        self.assertIn("MAN=v.manual", html)
+        self.assertTrue(version.MANUAL_URL.endswith("/docs/MANUEL.md"))
+
     def test_depot(self):
         self.assertEqual(version.REPO_URL, "https://github.com/jversace/myteam")
 
@@ -59,7 +85,7 @@ class Serveur(unittest.TestCase):
     def test_route_version_publique(self):
         with urllib.request.urlopen(self.base + "/api/version") as r:      # sans jeton : visible à la connexion
             d = json.loads(r.read())
-        self.assertEqual(d, {"version": version.VERSION, "repo": version.REPO_URL})
+        self.assertEqual(d, {"version": version.VERSION, "repo": version.REPO_URL, "manual": version.MANUAL_URL})
 
     def test_titre_de_page_versionne(self):
         with urllib.request.urlopen(self.base + "/") as r:

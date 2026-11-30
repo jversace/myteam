@@ -78,7 +78,7 @@ class H(BaseHTTPRequestHandler):
     def get(self):
         p = self.path.split("?")[0]
         if p == "/api/version":                            # public : affiché aussi sur l'écran de connexion
-            return self.out(200, {"version": version.VERSION, "repo": version.REPO_URL})
+            return self.out(200, {"version": version.VERSION, "repo": version.REPO_URL, "manual": version.MANUAL_URL})
         if p == "/api/state":
             u, _ = self.auth()
             ser = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("ser", [None])[0]
