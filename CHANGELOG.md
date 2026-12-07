@@ -4,6 +4,12 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.5.1] — 2026-12-07
+Correctifs d'interface. Correction (2 points).
+- **Brouillons conservés** : le texte saisi dans un champ de dialogue (agent, vue globale), de réponse ou de motif de refus d'une décision, ou dans un champ de proposition, mais pas encore envoyé, n'est plus perdu quand on change d'onglet, de vue ou de projet (mémoire du navigateur, par projet et par agent ; vidé à la déconnexion). L'envoi, l'effacement du champ ou la disparition de la carte le font oublier.
+- **Titre des tâches, bugs et modules au survol de leur id** : dans les messages des agents, les questions de décision, leur impact et leur recommandation, un id connu (tâche, bug, module) est souligné en pointillés et une info-bulle affiche le titre et le statut. Seuls les ids existant dans le projet sont reconnus.
+- **Consigne aux agents** (règle de socle `coordination`) : citer une tâche, un bug ou un module par son titre suivi de son id entre parenthèses.
+
 ## [1.5.0] — 2026-11-29
 Manuel utilisateur. Évolution (documentation et menu « À propos »).
 - **Manuel utilisateur** `docs/MANUEL.md` : introduction, démarrage rapide, description de l'interface et de chaque onglet, mécanismes (agents, droits et autonomie, décisions, instructions et règles, workflows, cycle de vie des tâches, bugs, modes de travail et git, contrôles automatiques, outils tiers, skills, sécurité), 10 cas d'usage pas à pas, conseils « faire ceci plutôt que cela » (économie de tokens, qualité, sécurité), dépannage et glossaire.

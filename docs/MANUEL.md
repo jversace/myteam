@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.5.0** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.5.1** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -215,6 +215,8 @@ Trois niveaux d'autonomie par projet (Vue globale) :
 Réglages par défaut des rôles : sous-tâches libres sous ses propres tâches ; **tâches de premier niveau et modules soumis à validation** pour le chef de projet et l'architecte ; bugs libres pour tous sauf le rédacteur ; vérification des bugs pour le testeur QA ; validation des merge requests pour chef de projet, architecte et QA. Le tableau complet des droits est au [§3.4](#34-rôles).
 
 ### 4.3 Décisions et questions
+
+> **Brouillons et identifiants (1.5.1)** : ce que vous tapez sans l'envoyer (dialogue, réponse, motif de refus) est conservé quand vous changez d'onglet ou de vue, jusqu'à l'envoi ou la déconnexion. Dans les messages des agents et les questions, un identifiant de tâche, de bug ou de module est souligné en pointillés : survolez-le pour voir son titre.
 
 Quand un agent a besoin de vous, il crée une **décision** :
 - **Proposition** (niveau « à valider ») : rien n'est créé tant que vous n'avez pas accepté. Vous pouvez corriger les champs avant d'accepter, ou refuser avec un motif.
