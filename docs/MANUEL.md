@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.5.1** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.6.0** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -83,7 +83,7 @@ Une petite **pastille** signale ce qui attend une action de votre part (décisio
 | Entrée | Rôle |
 |---|---|
 | **Tableau de bord** | Vue d'ensemble des projets ouverts avec leurs indicateurs (avancement, tâches en cours, agents…). Le bouton **Ouvrir** d'un projet l'affiche. |
-| **Projets** | Liste de tous les projets : **Nouveau projet**, recherche, **Ouvrir**, **Fermer / Rouvrir**, **Supprimer**. Un projet fermé n'apparaît plus au tableau de bord. |
+| **Projets** | Liste de tous les projets : **Nouveau projet**, recherche, **Ouvrir**, **Fermer / Rouvrir**, **Exporter**, **Importer un projet** (voir 4.15), **Supprimer**. Un projet fermé n'apparaît plus au tableau de bord. |
 | **Services IA** | Les fournisseurs d'IA utilisables par les agents (voir 3.3). |
 | **Rôles** | Les rôles et leurs droits, définis **une seule fois** pour tous les projets (voir 3.4). |
 | **Outils** | Le registre des outils tiers (programmes, API, MCP…) et des serveurs MCP (voir 4.12). |
@@ -383,6 +383,31 @@ Une **skill** est une **fiche de méthode** en Markdown (par exemple « écrire 
 - Tout utilisateur connecté peut déclarer des outils : si l'application est accessible sur un réseau, **fermez les inscriptions** (`APM_ALLOW_REGISTER=0`).
 
 
+### 4.15 Exporter et importer un projet
+
+Un projet peut être **exporté dans un fichier `.json`** et **réimporté dans une autre instance** de myTeam (autre PC, serveur Linux, autre compte), ou dans la même pour le dupliquer.
+
+**Exporter** : liste des **Projets** → **Exporter** sur la ligne du projet. Deux contenus :
+
+| Contenu | Ce qui est dans le fichier |
+|---|---|
+| **Complet** | Le projet (tâches, bugs, modules, règles, workflows, spécifications, historique…) **et** ses agents configurés, leurs rôles et leurs services IA. |
+| **Projet seul** | Le projet **sans agents** : l'équipe sera à recréer. Ce qui dépendait d'un agent repasse **« en attente »** : tâches « en cours » ou « à vérifier », merge requests ouvertes (annulées), bugs « en correction » (→ « ouvert », car un bug n'a pas de statut « en attente »), décisions en attente (non reprises). Les tâches ne sont plus affectées. Une étape de workflow confiée à un agent précis est confiée à son rôle. |
+
+La case **Inclure les clés API et le jeton GitHub** est cochée par défaut : l'import s'en sert pour reconnaître un service déjà présent. **Le fichier est alors sensible, comme un mot de passe.** Décochez-la pour un fichier à partager (il faudra ressaisir les clés).
+
+**Importer** : liste des **Projets** → **Importer un projet**, puis choisissez le fichier. Le projet arrive toujours comme un **nouveau projet** (jamais par-dessus un autre ; s'il porte le nom d'un projet existant, il devient « Nom 2 »). Un compte rendu s'affiche ensuite.
+
+Pour un projet **complet** :
+- un **service IA** n'est créé que s'il n'existe pas déjà (même type d'API, même URL, même modèle et même clé) ; sinon les agents sont **rattachés au service existant**. Si le nom est pris par un service **différent**, le service importé s'appelle « Nom 2 », « Nom 3 »… ;
+- un **rôle** n'est créé que s'il n'existe pas **rigoureusement à l'identique** (nom, description et droits) ; sinon les agents sont **rattachés au rôle existant**. Si le nom est pris par un rôle **différent**, il devient « Nom 2 », « Nom 3 »… (les instructions destinées à ce rôle suivent) ;
+- les tâches « en cours » sont remises « à faire » (l'agent les reprendra là où il s'était arrêté), verrous et attentes sont vidés ;
+- le **lancement automatique des tâches est désactivé** : après avoir vérifié clés, jeton et répertoire local, réactivez-le dans la Vue globale.
+
+Pour un projet **seul**, seuls les rôles cités par les workflows sont repris (mêmes règles) ; aucun service n'est créé.
+
+**Non transportés** (à reconfigurer sur la nouvelle instance) : le **répertoire local** (dépend de la machine), les **outils tiers** et leurs droits par rôle, les **skills**.
+
 ---
 
 ## 5. Cas d'usage pas à pas
@@ -459,6 +484,13 @@ Une **skill** est une **fiche de méthode** en Markdown (par exemple « écrire 
 2. Si une règle plus spécifique existe déjà, l'application vous pose une **question** : *remplacer*, *garder la spécifique* ou *sujets différents*.
 3. Ouvrez l'onglet **Règles** : le message de **Cohérence** doit être vert ; sinon **Vérifier maintenant**.
 4. Les agents concernés sont prévenus automatiquement. De temps en temps, cliquez sur **Consolider**.
+
+### 5.11 Déplacer ou dupliquer un projet vers une autre instance
+
+1. Sur l'instance d'origine : **Projets** → **Exporter** sur la ligne du projet. Choisissez **Complet** pour emporter l'équipe, ou **Projet seul** pour repartir avec une équipe neuve. Enregistrez le fichier.
+2. Sur l'autre instance : **Projets** → **Importer un projet** → choisissez le fichier.
+3. Lisez le compte rendu : services et rôles réutilisés ou créés, clés ou jeton à saisir, répertoire local à redéfinir.
+4. Complet : vérifiez la connexion des services (bouton de test de la vue **Services IA**), puis réactivez le lancement automatique (Vue globale). Projet seul : recrutez les agents (onglet **Équipe**) et affectez les tâches « en attente ».
 
 ---
 

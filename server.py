@@ -10,6 +10,7 @@ import skills
 import mcp
 import store
 import tools
+import transfer
 import version
 from ai import call_ai
 from store import Err, LOCK, SESSIONS, USERS, rj, wj
@@ -95,6 +96,13 @@ class H(BaseHTTPRequestHandler):
             engine.sync_mrs(u, pid, force=True)               # état frais : pas de blocage fantôme dans le diagnostic
             pr = next((x for x in store.load(u).get("projects", []) if x.get("id") == pid), pr)
             return self.out(200, {"items": engine.diagnose(pr)})
+        if p == "/api/project/export":                     # fichier d'échange d'un projet (complet ou sans équipe) : voir transfer.py
+            u, _ = self.auth()
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                return self.out(200, transfer.export_bundle(store.load(u), q.get("project", [""])[0], q.get("mode", ["full"])[0], q.get("secrets", ["1"])[0] != "0"))
+            except ValueError as e:
+                raise Err(404 if "introuvable" in str(e) else 400, str(e))
         if p == "/api/skills" or p.startswith("/api/skills/"):
             u, _ = self.auth()
             return self.out(200, skills.handle(u, "GET", p, urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query), {}))
@@ -178,6 +186,13 @@ class H(BaseHTTPRequestHandler):
                                   "servers": {str(x.get("id")): mcp.server_errors(x) for x in sv}})
         if p == "/api/mcp/discover":                       # liste les outils d'un serveur MCP (connexion de quelques secondes ; pour l'import dans le registre)
             return self.out(200, mcp.discover(d.get("server") if isinstance(d.get("server"), dict) else {}))
+        if p == "/api/project/import":                     # importe un fichier d'échange comme NOUVEAU projet (atomique) ; renvoie le compte rendu
+            def go(st):
+                return transfer.import_bundle(st, d.get("bundle"))
+            try:
+                return self.out(200, store.mutate(u, go))
+            except ValueError as e:
+                raise Err(400, str(e))
         if p == "/api/job":
             engine.start(u, d)
             return self.out(200, {"ok": True})
