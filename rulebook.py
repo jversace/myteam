@@ -38,7 +38,7 @@ CORE = [
      "sauf décision en attente."),
     ("coordination", "coordination", False,
      "Avant de toucher ce qui dépend d’un autre agent ou l’impacte, écris-lui ; réponds aux messages ; avancement d’un autre : "
-     "get_progress d’abord."),
+     "get_progress d’abord. Une tâche, un bug ou un module cité : son titre suivi de son id entre parenthèses."),
     ("fichier_contexte", "fichier_contexte", False,
      "Ton fichier de contexte (chemin dans « Dépôt et intégration ») fait foi ; mets-le à jour avec context."),
     ("environnement", "environnement", True,

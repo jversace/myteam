@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.5.0** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.6.1** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -34,6 +34,7 @@ Vous restez le **responsable** : vous fixez les règles, vous répondez aux ques
 | Automatiser | **Workflows** déclenchés à la demande ou à heure fixe, étapes système sans IA |
 | Contrôler la qualité | **Contrôles automatiques** (tests, lint, build) lancés par l'application, vérification des tâches terminées |
 | Maîtriser les coûts | Compteurs de tokens et de coût par agent, **plafond de budget**, techniques d'économie intégrées |
+| Réutiliser un projet | **Export / import** d'un projet (avec ou sans son équipe) d'une instance de myTeam à une autre, voir [4.15](#415-exporter-et-importer-un-projet) |
 | Étendre les capacités | **Outils tiers** (programmes, API, serveurs MCP…) que vous attribuez aux rôles, et **skills** (fiches de méthode) |
 
 ### Principes à retenir
@@ -63,6 +64,8 @@ Puis, dans l'ordre :
 4. Onglet **Équipe** → **Recruter un agent** : le premier devient l'**agent principal**.
 5. Onglet **Vue globale** → écrivez votre demande à l'agent principal : il crée les modules et les tâches (certaines vous seront soumises dans **Décisions**).
 
+Vous avez déjà un fichier d'export (projet venant d'une autre instance) ? **Projets** → **Importer un projet** remplace les étapes 2 à 4 : voir [4.15](#415-exporter-et-importer-un-projet).
+
 Le serveur n'écoute que sur votre machine (`127.0.0.1`) par défaut. Pour l'ouvrir au réseau, voir [la sécurité](#414-données-et-sécurité).
 
 ---
@@ -83,7 +86,7 @@ Une petite **pastille** signale ce qui attend une action de votre part (décisio
 | Entrée | Rôle |
 |---|---|
 | **Tableau de bord** | Vue d'ensemble des projets ouverts avec leurs indicateurs (avancement, tâches en cours, agents…). Le bouton **Ouvrir** d'un projet l'affiche. |
-| **Projets** | Liste de tous les projets : **Nouveau projet**, recherche, **Ouvrir**, **Fermer / Rouvrir**, **Supprimer**. Un projet fermé n'apparaît plus au tableau de bord. |
+| **Projets** | Liste de tous les projets : **Nouveau projet**, recherche, **Ouvrir**, **Fermer / Rouvrir**, **Exporter**, **Importer un projet** (voir 4.15), **Supprimer**. Un projet fermé n'apparaît plus au tableau de bord. |
 | **Services IA** | Les fournisseurs d'IA utilisables par les agents (voir 3.3). |
 | **Rôles** | Les rôles et leurs droits, définis **une seule fois** pour tous les projets (voir 3.4). |
 | **Outils** | Le registre des outils tiers (programmes, API, MCP…) et des serveurs MCP (voir 4.12). |
@@ -215,6 +218,8 @@ Trois niveaux d'autonomie par projet (Vue globale) :
 Réglages par défaut des rôles : sous-tâches libres sous ses propres tâches ; **tâches de premier niveau et modules soumis à validation** pour le chef de projet et l'architecte ; bugs libres pour tous sauf le rédacteur ; vérification des bugs pour le testeur QA ; validation des merge requests pour chef de projet, architecte et QA. Le tableau complet des droits est au [§3.4](#34-rôles).
 
 ### 4.3 Décisions et questions
+
+> **Brouillons et identifiants (1.5.1)** : ce que vous tapez sans l'envoyer (dialogue, réponse, motif de refus) est conservé quand vous changez d'onglet ou de vue, jusqu'à l'envoi ou la déconnexion. Dans les messages des agents et les questions, un identifiant de tâche, de bug ou de module est souligné en pointillés : survolez-le pour voir son titre.
 
 Quand un agent a besoin de vous, il crée une **décision** :
 - **Proposition** (niveau « à valider ») : rien n'est créé tant que vous n'avez pas accepté. Vous pouvez corriger les champs avant d'accepter, ou refuser avec un motif.
@@ -366,6 +371,7 @@ Une **skill** est une **fiche de méthode** en Markdown (par exemple « écrire 
 
 - Tout est dans le dossier **`data/`** : comptes (mots de passe hachés), état de chaque utilisateur, **clés API en clair**. **Ne le partagez jamais** ; pour sauvegarder, copiez-le.
 - Par défaut, le serveur n'écoute que sur `127.0.0.1` (votre PC). Pour un serveur Linux, placez-le derrière un reverse proxy HTTPS et n'exposez jamais le port en clair sur Internet.
+- Un **fichier d'export de projet** (voir [4.15](#415-exporter-et-importer-un-projet)) contient, par défaut, les **clés API** et le **jeton GitHub** en clair : même précaution que pour `data/`. Décochez la case « Inclure les clés API et le jeton GitHub » pour un fichier à partager.
 - **Variables d'environnement utiles** :
 
 | Variable | Défaut | Rôle |
@@ -380,6 +386,31 @@ Une **skill** est une **fiche de méthode** en Markdown (par exemple « écrire 
 - **Token GitHub** : donnez-lui seulement les permissions *Contents* et *Pull requests* (lecture/écriture) sur le dépôt concerné, et révoquez-le s'il a été exposé.
 - Tout utilisateur connecté peut déclarer des outils : si l'application est accessible sur un réseau, **fermez les inscriptions** (`APM_ALLOW_REGISTER=0`).
 
+
+### 4.15 Exporter et importer un projet
+
+Un projet peut être **exporté dans un fichier `.json`** et **réimporté dans une autre instance** de myTeam (autre PC, serveur Linux, autre compte), ou dans la même pour le dupliquer.
+
+**Exporter** : liste des **Projets** → **Exporter** sur la ligne du projet. Deux contenus :
+
+| Contenu | Ce qui est dans le fichier |
+|---|---|
+| **Complet** | Le projet (tâches, bugs, modules, règles, workflows, spécifications, historique…) **et** ses agents configurés, leurs rôles et leurs services IA. |
+| **Projet seul** | Le projet **sans agents** : l'équipe sera à recréer. Ce qui dépendait d'un agent repasse **« en attente »** : tâches « en cours » ou « à vérifier », merge requests ouvertes (annulées), bugs « en correction » (→ « ouvert », car un bug n'a pas de statut « en attente »), décisions en attente (non reprises). Les tâches ne sont plus affectées. Une étape de workflow confiée à un agent précis est confiée à son rôle. |
+
+La case **Inclure les clés API et le jeton GitHub** est cochée par défaut : l'import s'en sert pour reconnaître un service déjà présent. **Le fichier est alors sensible, comme un mot de passe.** Décochez-la pour un fichier à partager (il faudra ressaisir les clés).
+
+**Importer** : liste des **Projets** → **Importer un projet**, puis choisissez le fichier. Le projet arrive toujours comme un **nouveau projet** (jamais par-dessus un autre ; s'il porte le nom d'un projet existant, il devient « Nom 2 »). Un compte rendu s'affiche ensuite.
+
+Pour un projet **complet** :
+- un **service IA** n'est créé que s'il n'existe pas déjà (même type d'API, même URL, même modèle et même clé) ; sinon les agents sont **rattachés au service existant**. Si le nom est pris par un service **différent**, le service importé s'appelle « Nom 2 », « Nom 3 »… ;
+- un **rôle** n'est créé que s'il n'existe pas **rigoureusement à l'identique** (nom, description et droits) ; sinon les agents sont **rattachés au rôle existant**. Si le nom est pris par un rôle **différent**, il devient « Nom 2 », « Nom 3 »… (les instructions destinées à ce rôle suivent) ;
+- les tâches « en cours » sont remises « à faire » (l'agent les reprendra là où il s'était arrêté), verrous et attentes sont vidés ;
+- le **lancement automatique des tâches est désactivé** : après avoir vérifié clés, jeton et répertoire local, réactivez-le dans la Vue globale.
+
+Pour un projet **seul**, seuls les rôles cités par les workflows sont repris (mêmes règles) ; aucun service n'est créé.
+
+**Non transportés** (à reconfigurer sur la nouvelle instance) : le **répertoire local** (dépend de la machine), les **outils tiers** et leurs droits par rôle, les **skills**.
 
 ---
 
@@ -458,6 +489,13 @@ Une **skill** est une **fiche de méthode** en Markdown (par exemple « écrire 
 3. Ouvrez l'onglet **Règles** : le message de **Cohérence** doit être vert ; sinon **Vérifier maintenant**.
 4. Les agents concernés sont prévenus automatiquement. De temps en temps, cliquez sur **Consolider**.
 
+### 5.11 Déplacer ou dupliquer un projet vers une autre instance
+
+1. Sur l'instance d'origine : **Projets** → **Exporter** sur la ligne du projet. Choisissez **Complet** pour emporter l'équipe, ou **Projet seul** pour repartir avec une équipe neuve. Enregistrez le fichier.
+2. Sur l'autre instance : **Projets** → **Importer un projet** → choisissez le fichier.
+3. Lisez le compte rendu : services et rôles réutilisés ou créés, clés ou jeton à saisir, répertoire local à redéfinir.
+4. Complet : vérifiez la connexion des services (bouton de test de la vue **Services IA**), puis réactivez le lancement automatique (Vue globale). Projet seul : recrutez les agents (onglet **Équipe**) et affectez les tâches « en attente ».
+
 ---
 
 ## 6. Conseils : faire ceci plutôt que cela
@@ -503,6 +541,7 @@ Une **skill** est une **fiche de méthode** en Markdown (par exemple « écrire 
 | Mettre un secret dans un prompt, une règle ou une tâche | Le placer dans le **service IA** (clé) ou dans l'**environnement / en-têtes fixes** d'un outil : les agents ne le voient jamais |
 | Passer tous les outils en « libre » | Garder **« avec accord »** et relire la **commande exacte** ; ne libérer que les outils en lecture seule ou sans effet |
 | Exposer l'application sur un réseau sans précaution | Garder `127.0.0.1`, ou un reverse proxy HTTPS et `APM_ALLOW_REGISTER=0` |
+| Envoyer un export de projet contenant les clés | Décocher **Inclure les clés API et le jeton GitHub** à l'export, puis ressaisir les clés à l'arrivée ; ne jamais envoyer un export avec clés par un canal non sûr |
 | Partager ou envoyer le dossier `data/` | Le traiter comme un secret (il contient les clés API en clair) ; sauvegarder, oui, partager, jamais |
 | Activer le pilotage d'interface graphique par défaut | Ne l'activer (`APM_ALLOW_GUI=1`) que sur une machine dédiée ou surveillée |
 | Installer n'importe quel serveur MCP | Ne choisir que des serveurs **de confiance** : l'application ne peut pas confiner ce qu'ils font |
@@ -524,6 +563,13 @@ Une **skill** est une **fiche de méthode** en Markdown (par exemple « écrire 
 | *Clé invalide* ou *modèle introuvable* | Réglage du service | **Services IA › Tester**, puis **Modifier** |
 | Un outil est marqué **« à corriger »** | Définition invalide, serveur MCP supprimé, plateforme différente | Lisez les messages sous l'outil dans le menu **Outils** |
 | Un outil n'apparaît pas pour un agent | Le rôle n'a pas la case cochée, l'outil est désactivé, ou l'agent n'a pas d'espace de travail (outil en ligne de commande en mode GitHub) | Vérifiez **Rôles** et **Outils** |
+| **Importer un projet** affiche *« Ce fichier n'est pas un export de projet myTeam »* | Mauvais fichier (pas un export, ou JSON modifié) | Réexportez depuis l'instance d'origine (**Projets › Exporter**) |
+| *« …produit par une version plus récente de myTeam »* | L'export vient d'une version plus récente que celle-ci | Mettez cette instance à jour (`git pull`), puis relancez l'import |
+| Après un import complet, **aucune tâche ne démarre** | Le **lancement automatique** est désactivé volontairement à l'import | Vérifiez clés, jeton et répertoire local (compte rendu d'import), puis réactivez-le dans la **Vue globale** |
+| Après un import, un agent ou un service est signalé *« clé API à saisir »* | L'export a été fait sans les clés, ou le service est nouveau sur cette instance | **Services IA › Configurer la clé**, puis **Tester** |
+| Un agent importé n'a plus de service ou de rôle | Le fichier ne les contenait pas | **Équipe › Modifier** l'agent et choisissez-les |
+| Le projet importé s'appelle « Nom 2 », un service « Claude 2 », un rôle « Architecte 2 » | Le nom existait déjà avec un contenu **différent** | Normal ; renommez-le si besoin (le service ou le rôle identique existant est réutilisé, pas dupliqué) |
+| Des agents travaillent en « répertoire local » mais rien ne se passe après un import | Le répertoire local n'est jamais exporté | Définissez-le dans **Git & releases** |
 | Le lien « Manuel » de *À propos* ne s'ouvre pas | Le manuel n'est pas encore publié sur la branche `main` | Ouvrez `docs/MANUEL.md` dans le dépôt |
 
 ---
@@ -537,12 +583,14 @@ Une **skill** est une **fiche de méthode** en Markdown (par exemple « écrire 
 | **Autonomie** | Réglage du projet qui décide ce que les agents peuvent faire sans vous |
 | **Cache (de prompt)** | Mémoire côté fournisseur qui réduit le prix de la partie stable du prompt |
 | **Contrôle automatique** | Test, lint ou build exécuté par l'application à la soumission d'un travail |
+| **Export / import de projet** | Transfert d'un projet d'une instance à l'autre par un fichier `.json` (voir [4.15](#415-exporter-et-importer-un-projet)) |
 | **Décision** | Demande d'approbation ou question adressée à l'utilisateur |
 | **Instruction partagée** | Consigne durable, avec une portée (global, rôle, agent, module), transmise aux agents |
 | **Merge request (MR)** | Demande d'intégrer le travail d'un agent dans la branche de travail |
 | **MCP** | Protocole standard qui permet de brancher des outils extérieurs ; myTeam peut s'y connecter |
 | **Module** | Grand bloc fonctionnel auquel on rattache tâches et bugs |
 | **Outil tiers** | Capacité extérieure (programme, API, MCP…) attribuée à des rôles |
+| **Projet seul** | Mode d'export sans les agents : ce qui dépendait d'eux repasse « en attente » et l'équipe est à recréer |
 | **Release** | Une version livrée : branche de travail `release/<version>`, puis publication, tag et release GitHub |
 | **Rôle** | Fonction d'un agent, avec un jeu de droits (défini une fois pour tous les projets) |
 | **Service IA** | Fournisseur de modèle (Claude, ChatGPT, Mistral, modèle local…) |
@@ -555,4 +603,4 @@ Une **skill** est une **fiche de méthode** en Markdown (par exemple « écrire 
 
 ---
 
-*Ce manuel décrit la version 1.5.0. En cas de doute sur un comportement, le fichier [`CLAUDE.md`](../CLAUDE.md) est la référence technique et le [`CHANGELOG.md`](../CHANGELOG.md) liste les changements de chaque version.*
+*Ce manuel décrit la version 1.6.1. En cas de doute sur un comportement, le fichier [`CLAUDE.md`](../CLAUDE.md) est la référence technique et le [`CHANGELOG.md`](../CHANGELOG.md) liste les changements de chaque version.*

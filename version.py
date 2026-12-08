@@ -7,6 +7,6 @@ Format MAJEUR.MINEUR.CORRECTIF (voir « Versionnement » dans CLAUDE.md) :
 À chaque modification : mettre à jour VERSION ici et ajouter l'entrée correspondante en tête de CHANGELOG.md
 (un test vérifie que les deux concordent).
 """
-VERSION = "1.5.0"
+VERSION = "1.6.1"
 REPO_URL = "https://github.com/jversace/myteam"
 MANUAL_URL = REPO_URL + "/blob/main/docs/MANUEL.md"          # manuel utilisateur (lien du menu « À propos » ; valide une fois la version publiée sur main)

@@ -4,6 +4,25 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.6.1] — 2026-12-08
+Documentation utilisateur. Correction (manuel uniquement, aucun changement de comportement).
+- **Manuel** : l'export / import de projet est repris dans l'introduction (tableau « Ce que l'application fait pour vous »), le démarrage rapide, la sécurité (§ 4.14 et 6.3 : le fichier d'export contient les clés par défaut), le dépannage (7 nouvelles lignes : fichier refusé, version trop récente, aucune tâche qui démarre après un import, clé à saisir, service ou rôle manquant, noms suffixés d'un chiffre, répertoire local) et le glossaire.
+- Correction : la dernière ligne du manuel annonçait encore la version 1.5.0.
+
+## [1.6.0] — 2026-12-08
+Export et import de projet. Évolution (nouvelle fonction ; voir « Export / import de projet » dans `CLAUDE.md`).
+- **Exporter** (liste des Projets → **Exporter**) : un fichier `.json` réimportable dans une autre instance de myTeam. Deux contenus : **Complet** (le projet avec ses agents, leurs rôles et leurs services IA) ou **Projet seul** (sans agents : l'équipe est à recréer ; ce qui était « en cours » ou « à vérifier » repasse « en attente », les bugs « en correction » repassent « ouvert », les merge requests ouvertes sont annulées, les décisions en attente ne sont pas reprises, les étapes de workflow confiées à un agent précis passent à son rôle). Case « Inclure les clés API et le jeton GitHub » (cochée par défaut ; à décocher pour un fichier partageable).
+- **Importer** (liste des Projets → **Importer un projet**) : crée toujours un **nouveau projet** (nouvel identifiant ; « Nom 2 » si le nom existe déjà), puis affiche un compte rendu. Un **service IA** n'est créé que s'il n'existe pas déjà (même type d'API, même URL, même modèle et même clé) ; sinon les agents sont rattachés à l'existant ; si le nom est pris par un service différent : « Nom 2 », « Nom 3 »… Un **rôle** n'est créé que s'il n'existe pas rigoureusement à l'identique (nom, description, droits) ; sinon les agents sont rattachés à l'existant ; nom pris par un rôle différent : « Nom 2 »… (les instructions `role:<nom>` du projet suivent le renommage).
+- **Import d'un projet complet** : l'exécution en cours n'est pas reprise telle quelle : les tâches « en cours » sont remises « à faire » (reprise là où l'agent s'était arrêté, comme après un redémarrage), verrous et attentes sont vidés, et le **lancement automatique des tâches est désactivé** (à réactiver dans la Vue globale une fois clés, jeton et répertoire local vérifiés).
+- Ne sont pas transportés : le répertoire local (propre à la machine), les outils tiers et les droits d'outils des rôles (identifiants propres à chaque instance), les skills.
+- Nouveau module `transfer.py` (fonctions pures), routes `GET /api/project/export` et `POST /api/project/import` (atomique : un fichier refusé ne modifie rien), `tests/test_transfer.py` (26 tests), manuel (§ 4.15 et cas d'usage 5.11).
+
+## [1.5.1] — 2026-12-07
+Correctifs d'interface. Correction (2 points).
+- **Brouillons conservés** : le texte saisi dans un champ de dialogue (agent, vue globale), de réponse ou de motif de refus d'une décision, ou dans un champ de proposition, mais pas encore envoyé, n'est plus perdu quand on change d'onglet, de vue ou de projet (mémoire du navigateur, par projet et par agent ; vidé à la déconnexion). L'envoi, l'effacement du champ ou la disparition de la carte le font oublier.
+- **Titre des tâches, bugs et modules au survol de leur id** : dans les messages des agents, les questions de décision, leur impact et leur recommandation, un id connu (tâche, bug, module) est souligné en pointillés et une info-bulle affiche le titre et le statut. Seuls les ids existant dans le projet sont reconnus.
+- **Consigne aux agents** (règle de socle `coordination`) : citer une tâche, un bug ou un module par son titre suivi de son id entre parenthèses.
+
 ## [1.5.0] — 2026-11-29
 Manuel utilisateur. Évolution (documentation et menu « À propos »).
 - **Manuel utilisateur** `docs/MANUEL.md` : introduction, démarrage rapide, description de l'interface et de chaque onglet, mécanismes (agents, droits et autonomie, décisions, instructions et règles, workflows, cycle de vie des tâches, bugs, modes de travail et git, contrôles automatiques, outils tiers, skills, sécurité), 10 cas d'usage pas à pas, conseils « faire ceci plutôt que cela » (économie de tokens, qualité, sécurité), dépannage et glossaire.
