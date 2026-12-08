@@ -4,6 +4,11 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.6.1] — 2026-12-08
+Documentation utilisateur. Correction (manuel uniquement, aucun changement de comportement).
+- **Manuel** : l'export / import de projet est repris dans l'introduction (tableau « Ce que l'application fait pour vous »), le démarrage rapide, la sécurité (§ 4.14 et 6.3 : le fichier d'export contient les clés par défaut), le dépannage (7 nouvelles lignes : fichier refusé, version trop récente, aucune tâche qui démarre après un import, clé à saisir, service ou rôle manquant, noms suffixés d'un chiffre, répertoire local) et le glossaire.
+- Correction : la dernière ligne du manuel annonçait encore la version 1.5.0.
+
 ## [1.6.0] — 2026-12-08
 Export et import de projet. Évolution (nouvelle fonction ; voir « Export / import de projet » dans `CLAUDE.md`).
 - **Exporter** (liste des Projets → **Exporter**) : un fichier `.json` réimportable dans une autre instance de myTeam. Deux contenus : **Complet** (le projet avec ses agents, leurs rôles et leurs services IA) ou **Projet seul** (sans agents : l'équipe est à recréer ; ce qui était « en cours » ou « à vérifier » repasse « en attente », les bugs « en correction » repassent « ouvert », les merge requests ouvertes sont annulées, les décisions en attente ne sont pas reprises, les étapes de workflow confiées à un agent précis passent à son rôle). Case « Inclure les clés API et le jeton GitHub » (cochée par défaut ; à décocher pour un fichier partageable).

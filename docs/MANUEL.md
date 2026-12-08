@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.6.0** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.6.1** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -34,6 +34,7 @@ Vous restez le **responsable** : vous fixez les règles, vous répondez aux ques
 | Automatiser | **Workflows** déclenchés à la demande ou à heure fixe, étapes système sans IA |
 | Contrôler la qualité | **Contrôles automatiques** (tests, lint, build) lancés par l'application, vérification des tâches terminées |
 | Maîtriser les coûts | Compteurs de tokens et de coût par agent, **plafond de budget**, techniques d'économie intégrées |
+| Réutiliser un projet | **Export / import** d'un projet (avec ou sans son équipe) d'une instance de myTeam à une autre, voir [4.15](#415-exporter-et-importer-un-projet) |
 | Étendre les capacités | **Outils tiers** (programmes, API, serveurs MCP…) que vous attribuez aux rôles, et **skills** (fiches de méthode) |
 
 ### Principes à retenir
@@ -62,6 +63,8 @@ Puis, dans l'ordre :
 3. Dans le projet, onglet **Git & releases** → **Configurer** : URL du dépôt GitHub, branche de base, token (ou définissez un **répertoire local**).
 4. Onglet **Équipe** → **Recruter un agent** : le premier devient l'**agent principal**.
 5. Onglet **Vue globale** → écrivez votre demande à l'agent principal : il crée les modules et les tâches (certaines vous seront soumises dans **Décisions**).
+
+Vous avez déjà un fichier d'export (projet venant d'une autre instance) ? **Projets** → **Importer un projet** remplace les étapes 2 à 4 : voir [4.15](#415-exporter-et-importer-un-projet).
 
 Le serveur n'écoute que sur votre machine (`127.0.0.1`) par défaut. Pour l'ouvrir au réseau, voir [la sécurité](#414-données-et-sécurité).
 
@@ -368,6 +371,7 @@ Une **skill** est une **fiche de méthode** en Markdown (par exemple « écrire 
 
 - Tout est dans le dossier **`data/`** : comptes (mots de passe hachés), état de chaque utilisateur, **clés API en clair**. **Ne le partagez jamais** ; pour sauvegarder, copiez-le.
 - Par défaut, le serveur n'écoute que sur `127.0.0.1` (votre PC). Pour un serveur Linux, placez-le derrière un reverse proxy HTTPS et n'exposez jamais le port en clair sur Internet.
+- Un **fichier d'export de projet** (voir [4.15](#415-exporter-et-importer-un-projet)) contient, par défaut, les **clés API** et le **jeton GitHub** en clair : même précaution que pour `data/`. Décochez la case « Inclure les clés API et le jeton GitHub » pour un fichier à partager.
 - **Variables d'environnement utiles** :
 
 | Variable | Défaut | Rôle |
@@ -537,6 +541,7 @@ Pour un projet **seul**, seuls les rôles cités par les workflows sont repris (
 | Mettre un secret dans un prompt, une règle ou une tâche | Le placer dans le **service IA** (clé) ou dans l'**environnement / en-têtes fixes** d'un outil : les agents ne le voient jamais |
 | Passer tous les outils en « libre » | Garder **« avec accord »** et relire la **commande exacte** ; ne libérer que les outils en lecture seule ou sans effet |
 | Exposer l'application sur un réseau sans précaution | Garder `127.0.0.1`, ou un reverse proxy HTTPS et `APM_ALLOW_REGISTER=0` |
+| Envoyer un export de projet contenant les clés | Décocher **Inclure les clés API et le jeton GitHub** à l'export, puis ressaisir les clés à l'arrivée ; ne jamais envoyer un export avec clés par un canal non sûr |
 | Partager ou envoyer le dossier `data/` | Le traiter comme un secret (il contient les clés API en clair) ; sauvegarder, oui, partager, jamais |
 | Activer le pilotage d'interface graphique par défaut | Ne l'activer (`APM_ALLOW_GUI=1`) que sur une machine dédiée ou surveillée |
 | Installer n'importe quel serveur MCP | Ne choisir que des serveurs **de confiance** : l'application ne peut pas confiner ce qu'ils font |
@@ -558,6 +563,13 @@ Pour un projet **seul**, seuls les rôles cités par les workflows sont repris (
 | *Clé invalide* ou *modèle introuvable* | Réglage du service | **Services IA › Tester**, puis **Modifier** |
 | Un outil est marqué **« à corriger »** | Définition invalide, serveur MCP supprimé, plateforme différente | Lisez les messages sous l'outil dans le menu **Outils** |
 | Un outil n'apparaît pas pour un agent | Le rôle n'a pas la case cochée, l'outil est désactivé, ou l'agent n'a pas d'espace de travail (outil en ligne de commande en mode GitHub) | Vérifiez **Rôles** et **Outils** |
+| **Importer un projet** affiche *« Ce fichier n'est pas un export de projet myTeam »* | Mauvais fichier (pas un export, ou JSON modifié) | Réexportez depuis l'instance d'origine (**Projets › Exporter**) |
+| *« …produit par une version plus récente de myTeam »* | L'export vient d'une version plus récente que celle-ci | Mettez cette instance à jour (`git pull`), puis relancez l'import |
+| Après un import complet, **aucune tâche ne démarre** | Le **lancement automatique** est désactivé volontairement à l'import | Vérifiez clés, jeton et répertoire local (compte rendu d'import), puis réactivez-le dans la **Vue globale** |
+| Après un import, un agent ou un service est signalé *« clé API à saisir »* | L'export a été fait sans les clés, ou le service est nouveau sur cette instance | **Services IA › Configurer la clé**, puis **Tester** |
+| Un agent importé n'a plus de service ou de rôle | Le fichier ne les contenait pas | **Équipe › Modifier** l'agent et choisissez-les |
+| Le projet importé s'appelle « Nom 2 », un service « Claude 2 », un rôle « Architecte 2 » | Le nom existait déjà avec un contenu **différent** | Normal ; renommez-le si besoin (le service ou le rôle identique existant est réutilisé, pas dupliqué) |
+| Des agents travaillent en « répertoire local » mais rien ne se passe après un import | Le répertoire local n'est jamais exporté | Définissez-le dans **Git & releases** |
 | Le lien « Manuel » de *À propos* ne s'ouvre pas | Le manuel n'est pas encore publié sur la branche `main` | Ouvrez `docs/MANUEL.md` dans le dépôt |
 
 ---
@@ -571,12 +583,14 @@ Pour un projet **seul**, seuls les rôles cités par les workflows sont repris (
 | **Autonomie** | Réglage du projet qui décide ce que les agents peuvent faire sans vous |
 | **Cache (de prompt)** | Mémoire côté fournisseur qui réduit le prix de la partie stable du prompt |
 | **Contrôle automatique** | Test, lint ou build exécuté par l'application à la soumission d'un travail |
+| **Export / import de projet** | Transfert d'un projet d'une instance à l'autre par un fichier `.json` (voir [4.15](#415-exporter-et-importer-un-projet)) |
 | **Décision** | Demande d'approbation ou question adressée à l'utilisateur |
 | **Instruction partagée** | Consigne durable, avec une portée (global, rôle, agent, module), transmise aux agents |
 | **Merge request (MR)** | Demande d'intégrer le travail d'un agent dans la branche de travail |
 | **MCP** | Protocole standard qui permet de brancher des outils extérieurs ; myTeam peut s'y connecter |
 | **Module** | Grand bloc fonctionnel auquel on rattache tâches et bugs |
 | **Outil tiers** | Capacité extérieure (programme, API, MCP…) attribuée à des rôles |
+| **Projet seul** | Mode d'export sans les agents : ce qui dépendait d'eux repasse « en attente » et l'équipe est à recréer |
 | **Release** | Une version livrée : branche de travail `release/<version>`, puis publication, tag et release GitHub |
 | **Rôle** | Fonction d'un agent, avec un jeu de droits (défini une fois pour tous les projets) |
 | **Service IA** | Fournisseur de modèle (Claude, ChatGPT, Mistral, modèle local…) |
@@ -589,4 +603,4 @@ Pour un projet **seul**, seuls les rôles cités par les workflows sont repris (
 
 ---
 
-*Ce manuel décrit la version 1.5.0. En cas de doute sur un comportement, le fichier [`CLAUDE.md`](../CLAUDE.md) est la référence technique et le [`CHANGELOG.md`](../CHANGELOG.md) liste les changements de chaque version.*
+*Ce manuel décrit la version 1.6.1. En cas de doute sur un comportement, le fichier [`CLAUDE.md`](../CLAUDE.md) est la référence technique et le [`CHANGELOG.md`](../CHANGELOG.md) liste les changements de chaque version.*
