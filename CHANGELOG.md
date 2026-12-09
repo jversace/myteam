@@ -4,6 +4,13 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.7.1] — 2026-12-09
+Agents sur répertoire local sans dépôt GitHub. Correction.
+- **Problème** : dans un projet créé sur un répertoire local (sans dépôt GitHub ni jeton), un agent dont la « Source de travail » était restée sur **GitHub** (valeur par défaut du formulaire) répondait « Dépôt GitHub ou token non configuré » et se croyait obligé de passer par `main`, sans pouvoir lire le code.
+- **Correction** : un agent réglé sur GitHub dans un projet qui a un **répertoire local** mais **aucun dépôt GitHub utilisable** (adresse ou jeton manquant) travaille désormais sur le répertoire local (lecture, écriture, verrous, règles du mode « local »). Dès qu'un dépôt et son jeton sont renseignés, il repasse sur GitHub. Le formulaire de recrutement propose aussi « Répertoire local » par défaut dans ce cas.
+- Les spécifications ne peuvent toujours être créées ou modifiées que par l'**agent principal** (le premier agent recruté, ou celui désigné comme tel).
+- Tests : `RepliLocal` (5 tests) ; les fixtures de 8 tests qui simulent un agent GitHub déclarent désormais un dépôt (712 → 717 tests).
+
 ## [1.7.0] — 2026-12-09
 Proxy réseau. Évolution (nouvelle fonction ; voir « Proxy réseau » dans `CLAUDE.md`).
 - **Réglage de proxy** (vue **Services IA** → carte **Proxy réseau** → **Configurer le proxy**) : trois modes. **Proxy du système** (défaut, comportement d'avant : variables `HTTP_PROXY` / `HTTPS_PROXY`, réglages Windows), **Proxy manuel** (adresse saisie) et **Sans proxy**. Identifiant et mot de passe du proxy (authentification « Basic ») en champs dédiés — plus besoin de les encoder dans une adresse —, liste d'hôtes joints sans proxy (noms, suffixes `.interne.local`, réseaux `10.0.0.0/8`) ; `localhost` et les adresses locales passent toujours en direct. Bouton **Enregistrer et tester**, et bouton **Tester** seul.

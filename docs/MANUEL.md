@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.7.0** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.7.1** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -577,6 +577,8 @@ Pour un projet **seul**, seuls les rôles cités par les workflows sont repris (
 | *« …produit par une version plus récente de myTeam »* | L'export vient d'une version plus récente que celle-ci | Mettez cette instance à jour (`git pull`), puis relancez l'import |
 | Après un import complet, **aucune tâche ne démarre** | Le **lancement automatique** est désactivé volontairement à l'import | Vérifiez clés, jeton et répertoire local (compte rendu d'import), puis réactivez-le dans la **Vue globale** |
 | Après un import, un agent ou un service est signalé *« clé API à saisir »* | L'export a été fait sans les clés, ou le service est nouveau sur cette instance | **Services IA › Configurer la clé**, puis **Tester** |
+| Un agent répond *« Dépôt GitHub ou token non configuré »* ou parle de `main` alors que le projet n'a qu'un répertoire local | Sa « Source de travail » est sur GitHub sans dépôt configuré (corrigé en 1.7.1 : il travaille alors sur le répertoire local) | Mettez à jour (1.7.1) ou **Équipe › Modifier** l'agent → *Source de travail : Répertoire local* ; puis relancez-le |
+| Un agent dit qu'il n'existe aucune spécification et ne peut pas en créer | Seul l'**agent principal** écrit les spécifications | Désignez-le agent principal, ou demandez-lui de vous proposer le texte |
 | Un agent importé n'a plus de service ou de rôle | Le fichier ne les contenait pas | **Équipe › Modifier** l'agent et choisissez-les |
 | Le projet importé s'appelle « Nom 2 », un service « Claude 2 », un rôle « Architecte 2 » | Le nom existait déjà avec un contenu **différent** | Normal ; renommez-le si besoin (le service ou le rôle identique existant est réutilisé, pas dupliqué) |
 | Des agents travaillent en « répertoire local » mais rien ne se passe après un import | Le répertoire local n'est jamais exporté | Définissez-le dans **Git & releases** |

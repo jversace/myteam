@@ -297,6 +297,7 @@ class Moteur(unittest.TestCase):
         st = store.load("u")
         for a in st["projects"][0]["agents"]:
             a["source"] = "github"
+        st["projects"][0]["repo"] = {"url": "https://github.com/o/r", "branch": "main", "token": "t"}
         store.wj(store.state_path("u"), st)
         p, bob = self.agent("a2")
         self.assertFalse(engine.action_applies(p, bob, "tool_run"))
@@ -593,6 +594,7 @@ class MoteurLot2(ServeurEcho):
 
     def test_outil_cli_toujours_indisponible_en_mode_github(self):
         self.state([dict(LIRE)], source="github")
+        st = store.load("u"); st["projects"][0]["repo"] = {"url": "https://github.com/o/r", "branch": "main", "token": "t"}; store.wj(store.state_path("u"), st)
         p, bob = self.agent()
         self.assertFalse(engine.action_applies(p, bob, "tool_run"))
 

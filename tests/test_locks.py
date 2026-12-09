@@ -201,9 +201,62 @@ class Verrous(unittest.TestCase):
         self.assertIn("accessible", (engine.localdir_check("u", "p1"), proj()["log"][-1]["text"])[1])
 
     def test_agent_github_ignore_les_verrous(self):
-        st = store.load("u"); st["projects"][0]["agents"][1]["source"] = "github"; store.wj(store.state_path("u"), st)
+        st = store.load("u"); st["projects"][0]["agents"][1]["source"] = "github"; st["projects"][0]["repo"] = {"url": "https://github.com/o/r", "branch": "main", "token": "t"}; store.wj(store.state_path("u"), st)
         r = self.act("a2", "lock_file", paths=["a.txt"])
         self.assertIn("GitHub", str(r))
+
+
+class RepliLocal(unittest.TestCase):
+    """1.7.1 : un agent réglé sur « GitHub » dans un projet qui a un répertoire local mais aucun dépôt GitHub utilisable travaille sur le répertoire local."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "a.txt").write_text("original", encoding="utf-8")
+        (self.tmp / "src").mkdir()
+        (self.tmp / "src" / "m.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+
+    def state(self, repo=None, localdir=True):
+        st = make_state(self.tmp)
+        p = st["projects"][0]
+        for a in p["agents"]:
+            a["source"] = "github"
+        if repo is not None:
+            p["repo"] = repo
+        if not localdir:
+            p["localdir"] = ""
+        store.wj(store.state_path("u"), st)
+        return proj()
+
+    def act(self, who, kind, **x):
+        return engine.do_act("u", "p1", who, {"do": kind, **x}, 0, {"n": 0, "t0": time.time()})
+
+    def test_sans_depot_l_agent_github_lit_le_repertoire_local(self):
+        p = self.state()
+        self.assertTrue(engine.local_agent(p, p["agents"][1]))
+        self.assertEqual(engine.agent_mode(p, p["agents"][1]), "local")
+        note, back = self.act("a2", "list_files", path="")
+        self.assertNotIn("GitHub ou token", str(back))
+        self.assertIn("a.txt", back)
+        self.assertIn("m.py", self.act("a2", "read_file", path="src/m.py")[1])
+
+    def test_adresse_sans_jeton_ou_jeton_sans_adresse_reste_local(self):
+        for repo in ({"url": "https://github.com/o/r", "branch": "main", "token": ""}, {"url": "", "branch": "main", "token": "t"}):
+            p = self.state(repo=repo)
+            self.assertTrue(engine.local_agent(p, p["agents"][1]), repo)
+
+    def test_avec_depot_utilisable_l_agent_github_reste_github(self):
+        p = self.state(repo={"url": "https://github.com/o/r", "branch": "main", "token": "t"})
+        self.assertFalse(engine.local_agent(p, p["agents"][1]))
+        self.assertEqual(engine.agent_mode(p, p["agents"][1]), "github")
+
+    def test_sans_repertoire_local_rien_ne_change(self):
+        p = self.state(localdir=False)
+        self.assertFalse(engine.local_agent(p, p["agents"][1]))
+
+    def test_l_agent_principal_peut_creer_les_specifications(self):
+        self.state()
+        self.assertIn("Spécifications mises à jour", self.act("a1", "spec", text="# Spécifications")[0])
+        self.assertIn("# Spécifications", self.act("a2", "read_spec")[1])
 
 
 if __name__ == "__main__":

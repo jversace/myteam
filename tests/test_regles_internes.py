@@ -20,6 +20,7 @@ OLD_RULES_CHARS = 6710          # taille de l'ancienne liste RULES (20 règles e
 
 def pr(**kw):
     p = make_state(tempfile.mkdtemp())["projects"][0]
+    p["repo"] = {"url": "https://github.com/o/r", "branch": "main", "token": "t"}      # un agent « GitHub » exige un dépôt utilisable (sinon il travaille sur le répertoire local, 1.7.1)
     p.update(kw)
     return p
 

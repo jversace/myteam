@@ -128,8 +128,13 @@ GIT_ONLY = ("status", "commit", "diff", "search", "sync", "git_log", "git_show")
 
 
 def local_agent(p, a):
-    """Vrai si l'agent travaille sur le répertoire local du projet plutôt que sur sa branche GitHub."""
-    return a.get("source") == "local"
+    """Vrai si l'agent travaille sur le répertoire local du projet plutôt que sur sa branche GitHub.
+    Un agent réglé sur « GitHub » dans un projet qui a un répertoire local mais AUCUN dépôt GitHub utilisable (adresse ou jeton manquant)
+    travaille aussi sur le répertoire local : il ne pourrait de toute façon rien lire ni écrire sur GitHub (1.7.1)."""
+    if a.get("source") == "local":
+        return True
+    r = p.get("repo") or {}
+    return bool(str(p.get("localdir") or "").strip()) and not (str(r.get("url") or "").strip() and str(r.get("token") or "").strip())
 
 
 GIT_LOCK = threading.RLock()                           # initialisation du dépôt, création des worktrees : jamais deux en même temps
