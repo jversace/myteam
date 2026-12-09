@@ -8,6 +8,7 @@ import engine
 import rights
 import skills
 import mcp
+import proxy
 import store
 import tools
 import transfer
@@ -166,6 +167,11 @@ class H(BaseHTTPRequestHandler):
             if not sv:
                 raise Err(404, "Service IA introuvable")
             return self.out(200, {"ok": True, "sample": call_ai(sv, "Réponds uniquement par OK.", [{"role": "user", "content": "ping"}])[:80]})
+        if p == "/api/proxy/test":                         # essai de connexion avec le réglage de proxy saisi (non enregistré) : aucun secret renvoyé
+            url = str(d.get("url") or "https://api.github.com").strip()
+            if not url.startswith("https://"):
+                raise Err(400, "L'adresse d'essai doit commencer par https://")
+            return self.out(200, proxy.test(url, d.get("proxy") if isinstance(d.get("proxy"), dict) else {}))
         if p == "/api/manual/answer":
             if not str(d.get("text", "")).strip():
                 raise Err(400, "Réponse vide")

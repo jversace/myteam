@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.6.1** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.7.0** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -102,8 +102,16 @@ Un **service IA** est un fournisseur de modèle : Claude (API Anthropic) ou tout
 - **Tester** : vérifie que la clé et le modèle répondent.
 - **Modifier** : nom, adresse (URL de base), **modèle**, **tarif** (en dollars par million de tokens, entrée et sortie : à saisir vous-même, car les tarifs changent), **points forts** et **points faibles** (pour vous souvenir à quoi chaque service sert le mieux).
 - **Révoquer** : retire le service.
+- **Proxy pour ce service** (dans **Modifier**) : *Suivre le réglage global* (défaut) ou *Toujours sans proxy* (service interne ou local).
 
 Sans tarif, l'application compte seulement les tokens (pas le coût).
+
+**Proxy réseau** (carte en haut de la vue Services IA). À régler si votre organisation (VPN, réseau d'entreprise) impose un proxy pour sortir sur Internet. Il concerne les appels aux services IA, à GitHub, aux skills et les commandes git du mode git local.
+
+- **Configurer le proxy** : choisissez le **mode** : *Proxy du système* (défaut : variables `HTTP_PROXY` / `HTTPS_PROXY`, réglages Windows), *Proxy manuel* (adresse du type `http://proxy.entreprise:8080`) ou *Sans proxy*. Ajoutez au besoin l'**identifiant** et le **mot de passe** du proxy (saisissez-les tels quels, sans les encoder), et la liste des **hôtes joints sans proxy** (par exemple `.interne.local, 10.0.0.0/8`). **Enregistrer et tester** vérifie aussitôt la connexion.
+- **Tester** : essaie de joindre GitHub à travers le proxy.
+- Si votre proxy utilise l'ouverture de session Windows (NTLM / Kerberos), l'identifiant simple est refusé : installez un relais local (**Px** ou **Cntlm**), qui s'authentifie à votre place, et indiquez son adresse (par exemple `http://127.0.0.1:3128`) en proxy manuel, sans identifiants.
+- Les outils tiers de type API et les serveurs MCP http ne passent pas par le proxy (adresses locales uniquement).
 
 ### 3.4 Rôles
 
@@ -371,6 +379,7 @@ Une **skill** est une **fiche de méthode** en Markdown (par exemple « écrire 
 
 - Tout est dans le dossier **`data/`** : comptes (mots de passe hachés), état de chaque utilisateur, **clés API en clair**. **Ne le partagez jamais** ; pour sauvegarder, copiez-le.
 - Par défaut, le serveur n'écoute que sur `127.0.0.1` (votre PC). Pour un serveur Linux, placez-le derrière un reverse proxy HTTPS et n'exposez jamais le port en clair sur Internet.
+- Le **mot de passe du proxy** (voir [3.3](#33-services-ia)) est stocké en clair dans `data/`, comme les clés API ; il n'est pas inclus dans les exports de projet.
 - Un **fichier d'export de projet** (voir [4.15](#415-exporter-et-importer-un-projet)) contient, par défaut, les **clés API** et le **jeton GitHub** en clair : même précaution que pour `data/`. Décochez la case « Inclure les clés API et le jeton GitHub » pour un fichier à partager.
 - **Variables d'environnement utiles** :
 
@@ -561,6 +570,7 @@ Pour un projet **seul**, seuls les rôles cités par les workflows sont repris (
 | Un fichier reste **verrouillé** | Agent arrêté ou bloqué | **Équipe › Verrous de fichiers › Libérer** |
 | Conflit de fusion qui ne se lève pas | Conflit resté ouvert | **Git & releases › Conflits de fusion › Vérifier / Classer résolu / Relancer / Abandonner** |
 | *Clé invalide* ou *modèle introuvable* | Réglage du service | **Services IA › Tester**, puis **Modifier** |
+| *« Tunnel connection failed: 407 Proxy authentication required »* (ou *« Proxy : authentification refusée »*) | Le proxy de l'organisation (VPN) refuse la connexion : identifiants absents ou refusés, mot de passe expiré, ou proxy en NTLM / Kerberos | **Services IA › Configurer le proxy** : identifiant et mot de passe, puis **Enregistrer et tester**. En NTLM : relais local Px ou Cntlm. L'application ne retente pas toute seule, pour ne pas verrouiller le compte |
 | Un outil est marqué **« à corriger »** | Définition invalide, serveur MCP supprimé, plateforme différente | Lisez les messages sous l'outil dans le menu **Outils** |
 | Un outil n'apparaît pas pour un agent | Le rôle n'a pas la case cochée, l'outil est désactivé, ou l'agent n'a pas d'espace de travail (outil en ligne de commande en mode GitHub) | Vérifiez **Rôles** et **Outils** |
 | **Importer un projet** affiche *« Ce fichier n'est pas un export de projet myTeam »* | Mauvais fichier (pas un export, ou JSON modifié) | Réexportez depuis l'instance d'origine (**Projets › Exporter**) |

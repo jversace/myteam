@@ -4,6 +4,14 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.7.0] — 2026-12-09
+Proxy réseau. Évolution (nouvelle fonction ; voir « Proxy réseau » dans `CLAUDE.md`).
+- **Réglage de proxy** (vue **Services IA** → carte **Proxy réseau** → **Configurer le proxy**) : trois modes. **Proxy du système** (défaut, comportement d'avant : variables `HTTP_PROXY` / `HTTPS_PROXY`, réglages Windows), **Proxy manuel** (adresse saisie) et **Sans proxy**. Identifiant et mot de passe du proxy (authentification « Basic ») en champs dédiés — plus besoin de les encoder dans une adresse —, liste d'hôtes joints sans proxy (noms, suffixes `.interne.local`, réseaux `10.0.0.0/8`) ; `localhost` et les adresses locales passent toujours en direct. Bouton **Enregistrer et tester**, et bouton **Tester** seul.
+- **S'applique** aux appels aux services IA, à GitHub (API REST) et aux skills, ainsi qu'aux commandes git du mode git local (le proxy leur est transmis par l'environnement, sans écrire de mot de passe dans `.git/config`). Un service IA peut être réglé sur **Toujours sans proxy** (Services IA → Modifier → « Proxy pour ce service »).
+- **Erreur 407** (« Tunnel connection failed: 407 Proxy authentication required ») : message clair (identifiants absents ou refusés, NTLM / Kerberos → relais local Px ou Cntlm), et **plus aucune nouvelle tentative automatique** (trois essais pouvaient verrouiller le compte du proxy) ; l'agent concerné n'est pas relancé en boucle.
+- Les outils tiers de type API et les serveurs MCP http restent **sans proxy** (adresses locales).
+- Nouveau module `proxy.py` (bibliothèque standard), route `POST /api/proxy/test`, `tests/test_proxy.py` (21 tests, avec un faux proxy qui exige une authentification), manuel (§ 3.3, 4.14 et dépannage).
+
 ## [1.6.1] — 2026-12-08
 Documentation utilisateur. Correction (manuel uniquement, aucun changement de comportement).
 - **Manuel** : l'export / import de projet est repris dans l'introduction (tableau « Ce que l'application fait pour vous »), le démarrage rapide, la sécurité (§ 4.14 et 6.3 : le fichier d'export contient les clés par défaut), le dépannage (7 nouvelles lignes : fichier refusé, version trop récente, aucune tâche qui démarre après un import, clé à saisir, service ou rôle manquant, noms suffixés d'un chiffre, répertoire local) et le glossaire.

@@ -289,20 +289,20 @@ class Reseau(unittest.TestCase):
     def test_reprise_apres_connexion_fermee(self):
         calls = []
 
-        def fake(req, timeout=0):
+        def fake(req, timeout=0, direct=False, cfg=None):
             calls.append(1)
             if len(calls) < 3:
                 raise http.client.RemoteDisconnected("Remote end closed connection without response")
             import io, json
             return io.BytesIO(json.dumps(self.OK).encode())
-        with mock.patch.object(ai.urllib.request, "urlopen", fake), mock.patch.object(ai.time, "sleep"):
+        with mock.patch.object(ai.proxy, "urlopen", fake), mock.patch.object(ai.time, "sleep"):
             self.assertEqual(ai.call_ai(self.svc, "s", [{"role": "user", "content": "a"}]), "salut")
         self.assertEqual(len(calls), 3)
 
     def test_abandon_propre_apres_les_tentatives(self):
-        def fake(req, timeout=0):
+        def fake(req, timeout=0, direct=False, cfg=None):
             raise http.client.RemoteDisconnected("Remote end closed connection without response")
-        with mock.patch.object(ai.urllib.request, "urlopen", fake), mock.patch.object(ai.time, "sleep"):
+        with mock.patch.object(ai.proxy, "urlopen", fake), mock.patch.object(ai.time, "sleep"):
             with self.assertRaises(Err) as c:
                 ai.call_ai(self.svc, "s", [{"role": "user", "content": "a"}])
         self.assertEqual(c.exception.code, 502)

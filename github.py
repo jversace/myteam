@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import proxy
 from store import Err
 
 API = os.environ.get("APM_GITHUB_API", "https://api.github.com")
@@ -32,10 +33,13 @@ def _once(tok, method, path, body=None):
          "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "myteam/1.0",
          "Content-Type": "application/json"}, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with proxy.urlopen(req, timeout=60) as r:
             raw = r.read()
             return r.status, (json.loads(raw) if raw else {})
     except urllib.error.HTTPError as e:
+        x = proxy.explain(e, "GitHub")
+        if x:
+            raise x
         raw = e.read().decode(errors="replace")
         try:
             d = json.loads(raw)
@@ -45,8 +49,8 @@ def _once(tok, method, path, body=None):
         if isinstance(d, dict) and ra and str(ra).isdigit():
             d["_retry_after"] = int(ra)
         return e.code, d
-    except urllib.error.URLError as e:
-        raise Err(502, "GitHub injoignable : %s" % e.reason)
+    except (urllib.error.URLError, OSError) as e:
+        raise proxy.explain(e, "GitHub") or Err(502, "GitHub injoignable : %s" % getattr(e, "reason", e))
 
 
 def _retryable(method, st, d):
@@ -64,8 +68,8 @@ def call_status(tok, method, path, body=None):
     for n in range(RETRIES + 1):
         try:
             st, d = _once(tok, method, path, body)
-        except Err:
-            if method != "GET" or n >= RETRIES:
+        except Err as e:
+            if method != "GET" or n >= RETRIES or "Proxy : authentification" in (e.msg or ""):
                 raise
             SLEEP(min(MAX_WAIT, 2 ** (n + 1)))
             continue

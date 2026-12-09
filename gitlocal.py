@@ -15,6 +15,7 @@ import tempfile
 import time
 import unicodedata
 
+import proxy
 from store import Err
 
 ALLOWED = {"init", "clone", "fetch", "push", "ls-remote", "remote", "worktree", "branch", "checkout", "add", "rm", "commit",
@@ -38,6 +39,7 @@ def _nohooks():
 
 def _clean(text, token):
     """Retire le jeton (brut ou encodé) de tout texte destiné à un message ou un journal."""
+    text = proxy.mask(text)
     if token:
         for s in (token, base64.b64encode(("x-access-token:%s" % token).encode()).decode()):
             text = text.replace(s, "***")
@@ -50,6 +52,8 @@ def _env(token="", remote="", identity=None, network=False):
               "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"})
     name, mail = identity or ("myteam", "myteam@myteam.local")
     e.update({"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": mail, "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": mail})
+    if network:                                   # proxy réseau du réglage global (voir proxy.py)
+        e.update(proxy.git_env(remote))
     if network and token and remote.startswith("https://"):
         host = re.match(r"https://([^/]+)/", remote + "/")
         hdr = "Authorization: Basic " + base64.b64encode(("x-access-token:%s" % token).encode()).decode()

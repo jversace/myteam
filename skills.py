@@ -23,6 +23,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import github
+import proxy
 from store import DATA, Err
 
 RAW = os.environ.get("APM_GITHUB_RAW", "https://raw.githubusercontent.com")
@@ -463,9 +464,12 @@ def _http(url, token="", accept="application/vnd.github+json", timeout=30):
     if token:
         hd["Authorization"] = "Bearer " + token
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=hd), timeout=timeout) as r:
+        with proxy.urlopen(urllib.request.Request(url, headers=hd), timeout=timeout) as r:
             return r.read()
     except urllib.error.HTTPError as e:
+        x = proxy.explain(e, "GitHub")
+        if x:
+            raise x
         body = e.read().decode(errors="replace")[:300]
         if e.code == 404:
             raise Err(404, "Introuvable sur GitHub (dépôt, branche ou chemin inexistant, ou dépôt privé : renseignez un jeton)")
@@ -475,7 +479,7 @@ def _http(url, token="", accept="application/vnd.github+json", timeout=30):
             raise Err(e.code, "Accès refusé par GitHub : jeton invalide ou sans droit de lecture sur ce dépôt")
         raise Err(502, "GitHub a répondu %d" % e.code)
     except (urllib.error.URLError, OSError) as e:
-        raise Err(502, "GitHub injoignable : %s" % getattr(e, "reason", e))
+        raise proxy.explain(e, "GitHub") or Err(502, "GitHub injoignable : %s" % getattr(e, "reason", e))
 
 
 def _gh(path, token=""):

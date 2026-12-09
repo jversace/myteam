@@ -77,6 +77,8 @@ def _attach(st):
     r = st.get("roles") if isinstance(st.get("roles"), list) else []
     tl = st.get("tools") if isinstance(st.get("tools"), list) else []      # registre d'outils global (voir tools.py)
     ms = st.get("mcp_servers") if isinstance(st.get("mcp_servers"), list) else []      # serveurs MCP globaux (voir mcp.py)
+    import proxy                                  # réglage de proxy réseau (voir proxy.py) : adopté à chaque lecture de l'état
+    proxy.configure(st.get("proxy"))
     for p in st.get("projects", []) or []:
         if isinstance(p, dict):
             p["_roles"] = r

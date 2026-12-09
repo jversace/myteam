@@ -6,6 +6,7 @@ import time
 import urllib.error
 import urllib.request
 
+import proxy
 from store import Err
 
 
@@ -30,16 +31,22 @@ class Reply(str):
 NET_RETRIES, NET_BACKOFF = 2, (2, 6)     # coupures réseau (connexion fermée sans réponse, délai dépassé…) : nouvelles tentatives avant d'abandonner
 
 
-def _post(req):
+def _post(req, direct=False):
     """Envoie la requête ; en cas de coupure réseau (RemoteDisconnected, reset, délai dépassé, hôte injoignable), réessaie après une courte attente.
     Les erreurs HTTP (quota, 4xx/5xx) ne sont jamais rejouées ici : elles sont traitées par l'appelant."""
     for n in range(NET_RETRIES + 1):
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with proxy.urlopen(req, timeout=300, direct=direct) as r:
                 return json.load(r)
-        except urllib.error.HTTPError:
+        except urllib.error.HTTPError as e:
+            x = proxy.explain(e, "le service IA")
+            if x:
+                raise x                      # 407 du proxy : jamais rejoué
             raise
-        except (urllib.error.URLError, http.client.HTTPException, ConnectionError, socket.timeout, TimeoutError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, ConnectionError, socket.timeout, TimeoutError, OSError) as e:
+            x = proxy.explain(e, "le service IA")
+            if x:
+                raise x                      # tunnel refusé par le proxy (407) : pas de nouvelle tentative
             if n >= NET_RETRIES:
                 why = e.reason if isinstance(e, urllib.error.URLError) else "%s : %s" % (type(e).__name__, e)
                 raise Err(502, "Service IA injoignable après %d tentatives : %s" % (n + 1, why))
@@ -69,7 +76,7 @@ def call_ai(s, system, messages, max_tokens=8192):
     hd.update({"Content-Type": "application/json", "User-Agent": "myteam/1.0"})
     req = urllib.request.Request(u, json.dumps(body).encode(), hd, method="POST")
     try:
-        res = _post(req)
+        res = _post(req, direct=s.get("proxy") == "direct")
     except urllib.error.HTTPError as e:
         txt = e.read().decode(errors="replace")[:400]
         if e.code in (429, 529):  # quota / surcharge : l'agent se suspend puis reprend
