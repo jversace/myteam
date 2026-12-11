@@ -915,6 +915,20 @@ def progress_text(p, who):
     return "Avancement :\n" + "\n".join(L) + (("\nDécisions en attente de l’utilisateur : %d" % pend) if pend else "")
 
 
+def find_mr(p, ref):
+    """Merge request désignée par un agent : identifiant interne, ou numéro affiché dans l'application (« 2 », « #2 », « MR #2 »).
+    Les messages de validation montrent le numéro (#n) : un agent qui le renvoie tel quel doit être compris (V1.7.2)."""
+    mrs = p.get("mrs", [])
+    m = by_id(mrs, ref)
+    if m is not None:
+        return m
+    mt = re.search(r"\d+", str(ref if ref is not None else ""))
+    if mt and not re.search(r"[A-Za-z]{2,}", re.sub(r"(?i)\bmr\b", "", str(ref))):
+        n = int(mt.group())
+        return next((x for x in mrs if x.get("id") and x.get("n") == n), None)
+    return None
+
+
 def do_act(u, pid, aid, x, depth, ctx=None):
     """Exécute une action d'agent. Retourne (note pour l'historique, retour pour l'agent ou None)."""
     ctx = ctx if ctx is not None else {"n": 0, "t0": time.time()}
@@ -1118,9 +1132,12 @@ def do_act(u, pid, aid, x, depth, ctx=None):
             st, msg = submit_mr(u, pid, aid, str(x.get("title", "")), str(x.get("body", "")), x.get("task") if by_id(p["tasks"], x.get("task")) else "")
             return msg, msg
         if kind == "mr_review":
-            m = by_id(p.get("mrs", []), x.get("id"))
-            if not m or m.get("status") != "ouverte":
-                return refuse("Cette merge request n’est pas en attente de validation.")
+            m = find_mr(p, x.get("id"))
+            if not m:
+                return refuse("Merge request introuvable : « %s ». Utilise son numéro (ex. 2 pour #2) ou son id ; en attente : %s." % (
+                    x.get("id"), ", ".join("#%s (id %s)" % (k.get("n"), k["id"]) for k in p.get("mrs", []) if k.get("id") and k.get("status") == "ouverte") or "aucune"))
+            if m.get("status") != "ouverte":
+                return refuse("La merge request #%s n’est pas en attente de validation : statut « %s »%s." % (m.get("n"), m.get("status"), (" (" + m["note"] + ")") if m.get("note") else ""))
             if not (mn or lv("mr_review") == rights.FREE):
                 return refuse("Validation de merge request refusée pour ton rôle (droit « valider les merge requests » absent).")
             if m.get("by_id") == aid:
@@ -2483,7 +2500,7 @@ def work_context(u, pid, p, a, mn):
     L += ["Blocages :"] + ["- [%s] %s : %s" % (i["level"], i["who"], i["text"]) for i in bl]
     mrs = [m for m in p.get("mrs", []) if m.get("id") and m.get("status") in MR_ACTIVE and (mn or m.get("by_id") == a["id"])]
     if mrs:
-        L += ["Merge requests ouvertes :"] + ["- #%s « %s » (%s → %s) : %s" % (m.get("n", "?"), m.get("title", ""), m.get("from", "?"), m.get("to", "?"), m["status"]) for m in mrs]
+        L += ["Merge requests ouvertes :"] + ["- #%s (id %s) « %s » (%s → %s) : %s" % (m.get("n", "?"), m["id"], m.get("title", ""), m.get("from", "?"), m.get("to", "?"), m["status"]) for m in mrs]
     if git_agent(p, a):
         try:
             lg, wt = git_workspace(u, pid, p, a)
@@ -4056,7 +4073,7 @@ def diagnose(p):
             out.append({"who": name(c["agent"]), "level": "bloquant", "conflict": c["id"], "text": describe_conflict(p, c)})
     for m in p.get("mrs", []):
         if m.get("id") and m.get("status") in ("ouverte", "conflit"):
-            out.append({"who": m.get("by", "?"), "level": "attente", "text": "Merge request #%s « %s » : %s." % (m.get("n", "?"), m.get("title", ""), ("en attente de validation" if m["status"] == "ouverte" else "en conflit") + (" — introuvable sur GitHub : vérifiez le token du projet ou marquez-la terminée" if m.get("missing_warned") else ""))})
+            out.append({"who": m.get("by", "?"), "level": "attente", "text": "Merge request #%s (id %s) « %s » : %s." % (m.get("n", "?"), m["id"], m.get("title", ""), ("en attente de validation" if m["status"] == "ouverte" else "en conflit") + (" — introuvable sur GitHub : vérifiez le token du projet ou marquez-la terminée" if m.get("missing_warned") else ""))})
     for t in p["tasks"]:
         who = name(t.get("who"))
         if t.get("retry_at"):
@@ -4767,12 +4784,12 @@ def review_mr(u, pid, mid):
             how = ("le diff ci-dessus est fourni (relis avec read_file et \"agent\":\"%s\" seulement un fichier tronqué ou absent)" % m["by"] if dif
                    else "relis les changements (read_file avec \"agent\":\"%s\")" % m["by"])
         task = by_id(p["tasks"], m.get("task"))
-        msg = ("[Application — validation de merge request] MR #%s « %s » de %s : branche %s vers %s.\nTâche liée : %s\nCommits :\n%s\nFichiers modifiés : %s\n%s"
+        msg = ("[Application — validation de merge request] MR #%s (id %s) « %s » de %s : branche %s vers %s.\nTâche liée : %s\nCommits :\n%s\nFichiers modifiés : %s\n%s"
                "Valide cette merge request : %s, vérifie qu’ils sont cohérents avec les spécifications et la branche de travail. "
-               "Conclus par mr_review : approved (elle sera fusionnée) ou rejected avec ce qu’il faut corriger.") % (
-            m["n"], m.get("title", ""), m["by"], m["from"], m["to"], task["title"] if task else "aucune", commits, files,
+               "Conclus par mr_review avec \"id\":\"%s\" : approved (elle sera fusionnée) ou rejected avec ce qu’il faut corriger.") % (
+            m["n"], m["id"], m.get("title", ""), m["by"], m["from"], m["to"], task["title"] if task else "aucune", commits, files,
             ("Diff :\n%s\n" % dif) if dif else "",
-            how)
+            how, m["id"])
         ask(u, pid, rv["id"], msg, "Validation MR")
         if by_id(snap(u, pid)["mrs"], mid)["status"] == "ouverte":
             def nofinal(pp):

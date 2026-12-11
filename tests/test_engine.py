@@ -870,6 +870,23 @@ class Integration(unittest.TestCase):
         self.set(mrs=[dict(proj()["mrs"][0], by_id="a1")])
         self.assertIn("propre merge request", do("a1", do="mr_review", id=mid, verdict="approved")[1])
 
+    def test_mr_review_accepte_le_numero_affiche(self):
+        """V1.7.2 : le validateur voit « MR #1 » ; renvoyer 1, « #1 » ou « MR #1 » doit désigner la même MR (avant : « pas en attente de validation »)."""
+        self.start()
+        self.write(1, "api.py", "print(1)")
+        engine.submit_mr("u", "p1", "a2", "Login")
+        m = proj()["mrs"][0]
+        do = lambda aid, **x: engine.do_act("u", "p1", aid, x, 0)
+        self.assertEqual(engine.find_mr(proj(), m["id"])["id"], m["id"])
+        for ref in (m["n"], str(m["n"]), "#%s" % m["n"], "MR #%s" % m["n"]):
+            self.assertEqual(engine.find_mr(proj(), ref)["id"], m["id"])
+        self.assertIsNone(engine.find_mr(proj(), "inconnu"))
+        self.assertIsNone(engine.find_mr(proj(), ""))
+        self.assertIn("Verdict invalide", do("a1", do="mr_review", id="#%s" % m["n"], verdict="rejected")[1])   # la MR est trouvée : on passe aux contrôles suivants
+        r = do("a1", do="mr_review", id="#99", verdict="approved")[1]
+        self.assertIn("introuvable", r)
+        self.assertIn(m["id"], r)                                                                                # l'agent reçoit les MR en attente avec leur id
+
     def test_diff_fourni_au_validateur_de_mr(self):
         self.start()
         self.write(1, "api.py", "print(1)")

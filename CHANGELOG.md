@@ -4,6 +4,12 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.7.2] — 2026-12-11
+Validation des merge requests par un agent. Correction.
+- **Problème** : l'agent chargé de valider (ex. Léna) répondait à chaque validation « Cette merge request n'est pas en attente de validation », pour toutes les MR et tous les verdicts, alors que les MR étaient bien ouvertes. Le message de validation ne montrait que le **numéro** (`MR #1`) alors que l'action `mr_review` cherchait l'**identifiant interne** : l'agent renvoyait « 1 » ou « #1 », la MR n'était pas trouvée et le refus était présenté comme « pas en attente ». Les MR restaient ouvertes (et bloquaient les agents via `get_blockers`).
+- **Correction** : `mr_review` accepte désormais l'identifiant **ou** le numéro affiché (`2`, `#2`, `MR #2`) (`engine.find_mr`). Le message de validation, `get_work_context` et `get_blockers` indiquent maintenant le numéro **et** l'id. Les refus sont précis : « introuvable » (avec la liste des MR en attente et leur id) ou « statut X » (au lieu d'un faux « pas en attente »).
+- Tests : `test_mr_review_accepte_le_numero_affiche` (717 → 718 tests).
+
 ## [1.7.1] — 2026-12-09
 Agents sur répertoire local sans dépôt GitHub. Correction.
 - **Problème** : dans un projet créé sur un répertoire local (sans dépôt GitHub ni jeton), un agent dont la « Source de travail » était restée sur **GitHub** (valeur par défaut du formulaire) répondait « Dépôt GitHub ou token non configuré » et se croyait obligé de passer par `main`, sans pouvoir lire le code.
