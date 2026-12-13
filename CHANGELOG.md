@@ -4,6 +4,13 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.8.0] — 2026-12-13
+Onglet Tâches : filtre d'affichage. Évolution.
+- **Filtre** : deux boutons en haut de l'onglet, **Toutes (n)** et **Non terminées (n)**. Le second masque les tâches au statut « terminée ».
+- Une tâche terminée reste affichée tant qu'une de ses sous-tâches (à tout niveau) n'est pas terminée, pour ne jamais couper l'arborescence. Si tout est terminé, un message l'indique avec le nombre de tâches masquées.
+- Le choix est mémorisé dans le navigateur (par appareil, pas par projet) ; il ne modifie aucune donnée ni l'avancement (%) affiché ailleurs.
+- Aucun changement côté serveur ni côté agents.
+
 ## [1.7.2] — 2026-12-13
 Validation des merge requests par un agent. Correction.
 - **Problème** : l'agent chargé de valider (ex. Léna) répondait à chaque validation « Cette merge request n'est pas en attente de validation », pour toutes les MR et tous les verdicts, alors que les MR étaient bien ouvertes. Le message de validation ne montrait que le **numéro** (`MR #1`) alors que l'action `mr_review` cherchait l'**identifiant interne** : l'agent renvoyait « 1 » ou « #1 », la MR n'était pas trouvée et le refus était présenté comme « pas en attente ». Les MR restaient ouvertes (et bloquaient les agents via `get_blockers`).

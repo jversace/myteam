@@ -161,6 +161,7 @@ Quand une nouvelle décision remplace une ancienne sur le même sujet, l'ancienn
 - **Nouvelle tâche** ; sur chaque tâche : **+ sous-tâche** (jusqu'à 4 niveaux), **Dépend de…** (une tâche ne démarre que lorsque ses prérequis sont terminés **et leurs merge requests fusionnées**), suppression.
 - Chaque tâche a un **statut** : à faire → en cours → **à vérifier** → terminée (ou « en attente » si une question vous est posée).
 - **▶ Exécuter** lance l'agent affecté. En temps normal ce n'est plus nécessaire : le lancement est automatique (voir 4.7).
+- **Filtre d'affichage** (en haut de l'onglet) : **Toutes** ou **Non terminées**. Une tâche terminée reste visible tant qu'une de ses sous-tâches ne l'est pas. Le choix est mémorisé dans le navigateur ; il ne change aucune donnée.
 
 #### Modules
 Les grands blocs fonctionnels du projet : **Nouveau module**, **Modifier**, **Supprimer**. Une tâche ou un bug peut être rattaché à **plusieurs** modules.
