@@ -79,7 +79,7 @@ ACTION_LINES = [
     '{"do":"diff","path":"<fichier ou dossier, facultatif>","stat":false,"context":3} : (git local) tes changements COMMITÉS par rapport à la branche cible : synthèse par fichier (+/-) puis diff compact ; stat:true = synthèse seule ; path = un seul fichier avec tout le budget',
     '{"do":"search","pattern":"<texte>"} : (git local) chercher un texte dans les fichiers de ton worktree (évite de lire fichier par fichier)',
     '{"do":"sync"} : (git local) intégrer la branche cible (celle de la release, sinon develop) dans ta branche ; commit d’abord ; en cas de conflit, résous les marqueurs puis commit ; {"do":"sync","abort":true} pour renoncer',
-    '{"do":"git_log","n":20} : (git local) derniers commits de ta branche',
+    '{"do":"git_log","n":20,"rev":"<branche, facultatif>"} : (git local) derniers commits de TA branche ; avec rev (ex. develop, la cible des merge requests) : ceux de cette branche, pour vérifier ce qui y a réellement été fusionné (ta branche ne contient les fusions qu’après sync)',
     '{"do":"git_show","rev":"<branche ou commit>","path":"<fichier, facultatif>"} : (git local) lire un commit ou une version d’un fichier (ex. la branche d’un autre agent)',
     '{"do":"pull"} : récupérer dans ta branche les changements de la branche de travail de la release (fusion ; en cas de conflit, la règle du projet s’applique)',
     '{"do":"merge_request","title":"...","body":"...","task":"<id de la tâche, facultatif>"} : soumettre ta branche à la branche de travail de la release (l’agent principal la valide)',
@@ -1552,7 +1552,8 @@ def git_act(u, pid, p, a, x, kind, t0=0):
         r = lg.search(wt, x.get("pattern"))
         return "Recherche « %s » (%d résultat(s))" % (str(x.get("pattern"))[:40], len(r)), "\n".join(r) or "Aucun résultat."
     if kind == "git_log":
-        return "Historique", lg.log(wt, int(x.get("n") or 20) if str(x.get("n") or "20").isdigit() else 20) or "(vide)"
+        rv = str(x.get("rev") or "").strip() or None
+        return ("Historique de %s" % rv if rv else "Historique de ta branche"), lg.log(wt, int(x.get("n") or 20) if str(x.get("n") or "20").isdigit() else 20, rv) or "(vide)"
     if kind == "git_show":
         return "Lecture d'une version", lg.show(wt, str(x.get("rev") or "HEAD"), x.get("path") or None)
     if kind == "sync":

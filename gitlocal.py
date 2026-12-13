@@ -421,8 +421,15 @@ class LocalGit:
             out.append("Non détaillés (budget atteint) : " + ", ".join(omitted) + " — demande-les un par un avec diff path=\"<fichier>\"")
         return head + "\n\n" + "\n".join(out)
 
-    def log(self, wt, n=20):
-        return self.g("log", "-%d" % max(1, min(int(n), 100)), "--format=%h %an %ad %s", "--date=short", cwd=wt)[1].strip()
+    def log(self, wt, n=20, rev=None):
+        """Derniers commits : de la branche du worktree, ou de `rev` (ex. la cible develop) pour voir ce qui y a réellement été fusionné."""
+        args = ["log", "-%d" % max(1, min(int(n), 100)), "--format=%h %an %ad %s", "--date=short"]
+        if rev:
+            rev = str(rev).strip()
+            if rev.startswith("-") or not self.has(rev, cwd=wt):
+                raise Err(404, "Introuvable : %s" % rev)
+            args += [rev, "--"]
+        return self.g(*args, cwd=wt)[1].strip()
 
     def current_branch(self, wt):
         rc, o = self.g("symbolic-ref", "--short", "-q", "HEAD", cwd=wt, check=False)

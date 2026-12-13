@@ -265,6 +265,11 @@ class Outils(Base):
         self.assertIn("neuf.txt", d)
         self.assertIn("[…diff tronqué", g.diff(w, "develop", budget=20))
         self.assertIn("Ajoute neuf", g.log(w))
+        self.assertNotIn("Ajoute neuf", g.log(w, rev="develop"))       # V1.8.1 : rev = historique d'une AUTRE branche (la cible), pas celle du worktree
+        self.assertIn("Ajoute neuf", g.log(w, rev="HEAD"))
+        for bad in ("branche-inconnue", "--all", "-1"):
+            with self.assertRaises(Err):
+                g.log(w, rev=bad)
         self.assertEqual(g.show(w, "HEAD", "neuf.txt"), "bonjour\n")
         self.assertEqual(g.search(w, "deux"), ["a.txt:2:DEUX"])
         write(os.path.join(w, "libre.txt"), "deux fois deux\n")                      # fichier non suivi : trouvé aussi

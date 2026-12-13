@@ -4,6 +4,12 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.8.1] — 2026-12-13
+Git local : un agent peut lire l'historique de `develop`. Correction.
+- **Problème** : l'action `git_log` ne montre que les commits de la **branche de l'agent** (son worktree). Léna, qui valide les merge requests, la lisait comme l'historique de `develop`, n'y voyait aucune fusion (sa propre branche ne les contient qu'après `sync`) et en concluait que les fusions n'avaient pas eu lieu, alors que l'application les avait faites (MR « fusionnée dans develop (git local) »).
+- **Correction** : `git_log` accepte un paramètre facultatif `rev` (ex. `{"do":"git_log","rev":"develop"}`) pour lire l'historique d'une autre branche, notamment la cible des merge requests. Sans `rev`, comportement inchangé. Un `rev` inconnu ou commençant par `-` est refusé. L'aide donnée aux agents précise la différence.
+- Tests : `git_log` avec `rev` (branche différente, `HEAD`, valeurs refusées).
+
 ## [1.8.0] — 2026-12-13
 Onglet Tâches : filtre d'affichage. Évolution.
 - **Filtre** : deux boutons en haut de l'onglet, **Toutes (n)** et **Non terminées (n)**. Le second masque les tâches au statut « terminée ».
