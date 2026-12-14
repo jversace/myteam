@@ -3251,17 +3251,17 @@ def apply_review(u, pid, tid, by, verdict, comment):
     return msg
 
 
-def evidence(p, t, a):
+def evidence(p, t, a, branch=None):
     m = next((m for m in p.get("mrs", []) if m.get("id") and m.get("task") == t["id"]), None)
-    return _evidence(p, t, a) + (("\nMerge request #%s : %s%s." % (m["n"], m["status"], (" (" + m["note"] + ")") if m.get("note") else "")) if m else "\nAucune merge request liée à cette tâche.")
+    return _evidence(p, t, a, branch) + (("\nMerge request #%s : %s%s." % (m["n"], m["status"], (" (" + m["note"] + ")") if m.get("note") else "")) if m else "\nAucune merge request liée à cette tâche.")
 
 
-def _evidence(p, t, a):
+def _evidence(p, t, a, branch=None):
     since = t.get("started", 0)
     cs = [c for c in p.get("commits", []) if c.get("by") == a["name"] and c.get("ts", 0) >= since and not c["m"].startswith("chore(")]
     lines = "\n".join("  - %s (%s)" % (c["m"], c.get("sha", "")) for c in cs[-10:])
     return "Preuves : %d commit(s) de %s sur la branche %s depuis le début de la tâche%s" % (
-        len(cs), a["name"], a["branch"], (" :\n" + lines) if lines else ". Aucune écriture dans le dépôt n’a été enregistrée.")
+        len(cs), a["name"], branch or a["branch"], (" :\n" + lines) if lines else ". Aucune écriture dans le dépôt n’a été enregistrée.")
 
 
 def pick_reviewer(p, t):
@@ -3308,6 +3308,17 @@ def diff_text(rp, base, head, budget=12000, per_file=3000):
     return "\n".join(out)
 
 
+def git_review_branch(u, pid, p, a, t):
+    """Branche git réellement utilisée pour la tâche `t` : task/<prénom>/<id>-<titre> (stratégie par tâche), sinon la branche héritée ou historique de l'agent ;
+    None si aucune n'existe. La branche historique a["branch"] (« agent/<prénom> ») n'est PAS celle d'un agent en stratégie par tâche."""
+    try:
+        lg = git_repo(u, pid, p)
+        cands = [gitlocal.task_branch(a["name"], t["id"], t["title"]) if git_strategy(p) == "task" else None, (a.get("branch") or "").strip(), git_agent_branch(a)]
+        return next((b for b in cands if b and lg.branch_exists(b)), None)
+    except Err:
+        return None
+
+
 def review_task(u, pid, tid):
     """Fait vérifier par l'agent principal (ou un agent habilité) qu'une tâche soumise est réellement terminée."""
     if snap(u, pid).get("supervision") == "off":
@@ -3334,8 +3345,15 @@ def review_task(u, pid, tid):
                     add_escalation(pp, tt, "Compte rendu de l’agent : %s." % (tt.get("result") or "aucun")[:300], review=True)
             mp(u, pid, ask_user)
             return
-        dif = ""
-        if a.get("branch") and a.get("source") != "local":          # diff fourni directement : le vérificateur n'a pas à relire les fichiers un par un
+        dif, gbr = "", None
+        if git_agent(p, a):                                          # mode git local : branche réelle de la tâche, diff fourni, lecture par git_show (read_file « agent » y est refusé)
+            gbr = git_review_branch(u, pid, p, a, t)
+            if gbr:
+                try:
+                    dif = git_mr_view(u, pid, p, {"from": gbr, "to": git_target(p)})[2]
+                except Err:
+                    dif = ""
+        elif a.get("branch") and a.get("source") != "local":          # diff fourni directement : le vérificateur n'a pas à relire les fichiers un par un
             try:
                 rp = github.Repo(p)
                 mr = next((m for m in p.get("mrs", []) if m.get("id") and m.get("task") == tid), None)
@@ -3349,10 +3367,13 @@ def review_task(u, pid, tid):
                "Compte rendu de l’agent : %s\n%s\n%s"
                "Vérifie que le travail demandé est EFFECTIVEMENT fait : %s, compare avec la description et les spécifications. "
                "Conclus obligatoirement par task_review : accepted seulement si tout est fait, sinon rejected avec la liste précise de ce qui manque.") % (
-            t["title"], tid, a["name"], t.get("desc") or "(aucune)", (t.get("result") or "(aucun)")[:1500], evidence(p, t, a),
+            t["title"], tid, a["name"], t.get("desc") or "(aucune)", (t.get("result") or "(aucun)")[:1500], evidence(p, t, a, gbr),
             ("Changements de la branche de %s (le diff peut inclure d’autres tâches) :\n%s\n" % (a["name"], dif)) if dif else "",
-            "le diff ci-dessus est fourni ; n’utilise read_file (avec \"agent\":\"%s\") que pour un fichier tronqué ou absent du diff" % a["name"] if dif
-            else "lis les fichiers concernés avec read_file en précisant \"agent\":\"%s\"" % a["name"])
+            ("le diff ci-dessus est fourni ; pour un fichier tronqué ou absent, utilise git_show avec rev \"%s\" et path (read_file « agent » est refusé en mode git local)" % gbr if dif
+             else "relis les changements avec git_show, rev \"%s\" (aucun changement par rapport à %s : si la branche ne contient aucun commit propre, l’agent n’a rien livré)" % (gbr, git_target(p)) if gbr
+             else "la branche git de l’agent est introuvable : fie-toi aux preuves ci-dessus (commits et merge request enregistrés par l’application)") if gbr or git_agent(p, a) else
+            ("le diff ci-dessus est fourni ; n’utilise read_file (avec \"agent\":\"%s\") que pour un fichier tronqué ou absent du diff" % a["name"] if dif
+             else "lis les fichiers concernés avec read_file en précisant \"agent\":\"%s\"" % a["name"]))
         ask(u, pid, rv["id"], msg, "Vérification")
         if by_id(snap(u, pid)["tasks"], tid)["status"] == "à vérifier":
             def nofinal(pp):

@@ -508,6 +508,34 @@ class ParTache(Base):
         self.assertEqual(self.branch(), "task/bob/t1-ajoute-x")
         self.assertTrue(os.path.exists(os.path.join(self.wt("Bob"), "x.txt")))
 
+    def test_verification_de_tache_en_mode_git_branche_reelle_et_diff(self):
+        """V1.8.3 : le vérificateur reçoit la VRAIE branche de la tâche (pas « agent/<prénom> »), le diff, et git_show (read_file « agent » est refusé)."""
+        def verif():
+            vus = []
+
+            def fake(s, system, msgs):
+                vus.append(msgs[-1]["content"])
+                return "Je vérifie."
+            with mock.patch.object(engine, "call_ai", fake):
+                engine.review_task("u", "p1", "t1")
+            return vus[0]
+        set_tasks(task("t1", "a2", "Ajoute x"))
+        self.act("a2", "write_file", path="x.txt", content="x\n")
+        self.act("a2", "commit", message="x")
+        set_tasks(task("t1", "a2", "Ajoute x", "à vérifier"))
+        m = verif()
+        self.assertIn("task/bob/t1-ajoute-x", m)
+        self.assertIn("x.txt", m)                                                                   # le diff est fourni
+        self.assertIn("git_show", m)
+        self.assertNotIn('"agent":"Bob"', m)                                                        # read_file « agent » est refusé en mode git local
+        self.assertNotIn("agent/bob", m)                                                            # pas la branche historique
+        engine.mp("u", "p1", lambda pp: pp["tasks"][0].pop("reviewing", None))
+        set_tasks(task("t1", "a2", "Ajoute z", "à vérifier"))                                       # aucune branche de tâche pour ce titre
+        engine.mp("u", "p1", lambda pp: pp["tasks"][0].pop("reviewing", None))
+        m2 = verif()
+        self.assertIn("branche git de l’agent est introuvable", m2)                                 # pas de consigne de lecture inapplicable
+        self.assertNotIn('"agent":"Bob"', m2)
+
     def test_deux_agents_deux_tâches_sans_interference(self):
         set_tasks(task("t1", "a2", "Bob"), task("t2", "a3", "Carl"))
         self.act("a2", "write_file", path="b.txt", content="b\n")

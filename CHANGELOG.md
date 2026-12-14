@@ -4,6 +4,12 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.8.3] — 2026-12-14
+Vérification d'une tâche en mode git local. Correction.
+- **Problème** : le message envoyé au vérificateur nommait la branche historique de l'agent (« agent/hugo ») au lieu de sa vraie branche de tâche (`task/hugo/<id>-<titre>`), ne fournissait aucun diff, et lui demandait de relire le travail avec `read_file` + `"agent":"Hugo"`, action **refusée** en mode git local. Le vérificateur ne pouvait donc pas lire le travail (« branche agent/hugo non résoluble ») et se rabattait sur les seules preuves.
+- **Correction** : en mode git local, le message donne la branche réelle de la tâche (ou la branche héritée de l'agent), fournit le diff contre la cible, et indique `git_show` avec `rev` pour un fichier tronqué. Si aucune branche n'existe, il le dit au lieu d'inventer une consigne inapplicable. Les preuves nomment aussi la bonne branche. Les autres modes (GitHub, répertoire partagé) sont inchangés.
+- Tests : message de vérification avec branche réelle, diff, `git_show`, sans `read_file` « agent » (719 tests).
+
 ## [1.8.2] — 2026-12-13
 Git local : éviter que la confusion « MR non fusionnée » revienne. Amélioration.
 - **Règle par défaut (mode git local)** : pour savoir si une MR est fusionnée, fait foi son statut dans l'application, ou `git_log` avec `rev=<cible>` ; `git_log` sans `rev` montre la branche de l'agent et n'autorise jamais à conclure qu'une MR n'est pas fusionnée ; vérifier avant de bloquer les autres. Elle est recalculée à chaque tour : elle s'applique aussi aux projets existants, sans migration. Règle fixe du mode git local (non remplaçable par une règle du projet).
