@@ -256,6 +256,16 @@ def git_task_of(p, a):
     return max(ts, key=lambda t: t.get("started", 0)) if ts else None
 
 
+def git_rev_arg(x):
+    """Branche ou révision demandée par l'agent pour git_log / git_show : `rev`, ou un des noms voisins qu'un agent emploie souvent
+    (ref, branch, branche, target, cible) : sinon le paramètre était ignoré en silence et l'agent lisait sa propre branche sans le savoir."""
+    for k in ("rev", "ref", "branch", "branche", "target", "cible"):
+        v = str(x.get(k) or "").strip()
+        if v:
+            return v
+    return None
+
+
 def git_agent_branch(a):
     return (a.get("branch") or "").strip() or "agent/" + gitlocal.slug(a["name"], "agent", 30)
 
@@ -1552,10 +1562,21 @@ def git_act(u, pid, p, a, x, kind, t0=0):
         r = lg.search(wt, x.get("pattern"))
         return "Recherche « %s » (%d résultat(s))" % (str(x.get("pattern"))[:40], len(r)), "\n".join(r) or "Aucun résultat."
     if kind == "git_log":
-        rv = str(x.get("rev") or "").strip() or None
-        return ("Historique de %s" % rv if rv else "Historique de ta branche"), lg.log(wt, int(x.get("n") or 20) if str(x.get("n") or "20").isdigit() else 20, rv) or "(vide)"
+        rv = git_rev_arg(x)
+        txt = lg.log(wt, int(x.get("n") or 20) if str(x.get("n") or "20").isdigit() else 20, rv) or "(vide)"
+        if rv:
+            return "Historique de %s" % rv, txt
+        br = lg.current_branch(wt)
+        late = 0
+        try:
+            late = lg.ahead_behind(br, tgt)["behind"] if br and br != tgt and lg.has(tgt, cwd=wt) else 0
+        except Err:
+            late = 0
+        return "Historique de TA branche (%s)" % (br or "?"), txt + ((("\n\n⚠ Ceci est l’historique de TA branche, pas de %s : elle a %d commit(s) de retard sur %s, donc les fusions récentes n’y figurent pas. "
+                                                                     "Pour l’historique de %s : {\"do\":\"git_log\",\"rev\":\"%s\"}. Pour récupérer ces commits : sync.") % (tgt, late, tgt, tgt, tgt)) if late else "")
     if kind == "git_show":
-        return "Lecture d'une version", lg.show(wt, str(x.get("rev") or "HEAD"), x.get("path") or None)
+        rv = git_rev_arg(x) or "HEAD"
+        return "Lecture de %s" % rv, lg.show(wt, rv, x.get("path") or None)
     if kind == "sync":
         locks.check_stop(u, pid, a["id"], t0)
         if x.get("abort"):

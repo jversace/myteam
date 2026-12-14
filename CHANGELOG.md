@@ -4,6 +4,12 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.8.4] — 2026-12-14
+Git local : `git_log` / `git_show` ne laissent plus un agent lire sa propre branche sans le savoir. Correction.
+- **Problème** : seul le paramètre exact `rev` était reconnu. Un agent qui écrivait `"branch":"develop"` ou `"ref":"develop"` voyait son paramètre **ignoré en silence** et lisait l'historique de sa propre branche, en retard sur la cible. Il en concluait à tort qu'une MR n'était pas fusionnée (Léna sur la MR #4 : sa branche s'arrêtait à la fusion de la MR #7).
+- **Correction** : `rev`, `ref`, `branch`, `branche`, `target` et `cible` sont acceptés pour `git_log` et `git_show`. Sans paramètre, `git_log` nomme la branche lue (« Historique de TA branche (task/lena/libre) ») et ajoute, si elle est en retard sur la cible, un avertissement chiffré avec la commande à utiliser (`rev`) et `sync`. `git_show` nomme la révision lue.
+- Tests : alias de paramètre, avertissement de retard, absence d'avertissement avec `rev` (719 tests).
+
 ## [1.8.3] — 2026-12-14
 Vérification d'une tâche en mode git local. Correction.
 - **Problème** : le message envoyé au vérificateur nommait la branche historique de l'agent (« agent/hugo ») au lieu de sa vraie branche de tâche (`task/hugo/<id>-<titre>`), ne fournissait aucun diff, et lui demandait de relire le travail avec `read_file` + `"agent":"Hugo"`, action **refusée** en mode git local. Le vérificateur ne pouvait donc pas lire le travail (« branche agent/hugo non résoluble ») et se rabattait sur les seules preuves.

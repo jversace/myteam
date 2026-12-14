@@ -256,6 +256,16 @@ class Mr(Base):
         self.assertIn("fusionnée dans develop", r)
         self.assertRegex(r, r"fusionnée dans develop \(commit [0-9a-f]{7}\)")                      # V1.8.2 : le commit obtenu dans la cible est indiqué
         self.assertEqual(self.mr()["status"], "fusionnée")
+        n, h = self.act("a3", "git_log")                                                            # V1.8.4 : Carl (créé avant la fusion) lit SA branche : avertissement de retard
+        self.assertIn("TA branche", n)
+        self.assertIn("de retard sur develop", h)
+        self.assertNotIn("Merge", h)
+        for k in ("rev", "ref", "branch", "branche", "target", "cible"):                          # tous les noms de paramètre voisins désignent la même branche
+            n2, h2 = self.act("a3", "git_log", **{k: "develop"})
+            self.assertEqual(n2, "Historique de develop")
+            self.assertIn("Merge", h2)
+            self.assertNotIn("de retard", h2)
+        self.assertIn("Lecture de develop", self.act("a3", "git_show", branch="develop")[0])
         ctx = self.act("a3", "get_work_context")[1]                                                # V1.8.2 : MR déjà fusionnées visibles de tout agent, avec le moyen de vérifier
         self.assertIn("déjà fusionnées", ctx)
         self.assertIn("#%s → develop" % self.mr()["n"], ctx)
