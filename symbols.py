@@ -1,7 +1,7 @@
 """Plan et lecture ciblée du code, SANS IA : l'application analyse les fichiers à la place de l'agent (économie de tokens).
 
 Fonctions pures (aucun accès réseau ni disque) : l'appelant fournit les textes.
-- `outline(path, text)` : liste des symboles d'un fichier (classes, fonctions, méthodes, constantes, sections Markdown, blocs <script>/<style>)
+- `outline(path, text)` : liste des symboles d'un fichier (classes, fonctions, méthodes, constantes, signaux GDScript, sections Markdown, blocs <script>/<style>)
   avec leurs lignes de début et de fin ; None si le langage n'est pas reconnu. Python : module `ast` (exact) ; autres langages : heuristiques.
 - `find(items, requete)` : retrouve un symbole par nom (« Classe.méthode », « méthode »…).
 - `format_outline`, `repo_map` : textes compacts pour l'agent.
@@ -12,10 +12,10 @@ import difflib
 import re
 
 MAX_FILE = 2000000                     # au-delà, le fichier n'est pas analysé (l'analyse est locale et rapide : engine.py dépasse 200 000 caractères)
-SKIP_DIRS = {".git", ".github", ".agents", ".myteam", "node_modules", "__pycache__", "venv", ".venv", "dist", "build", "data", "vendor", ".idea", ".vscode", ".pytest_cache"}
+SKIP_DIRS = {".git", ".github", ".agents", ".myteam", "node_modules", "__pycache__", "venv", ".venv", "dist", "build", "data", "vendor", ".idea", ".vscode", ".pytest_cache", ".godot"}
 EXT_KIND = {".py": "py", ".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "js", ".ts": "js", ".tsx": "js", ".html": "html", ".htm": "html",
             ".md": "md", ".markdown": "md", ".go": "go", ".rs": "rs", ".java": "c", ".cs": "c", ".kt": "c", ".swift": "c", ".c": "c", ".h": "c",
-            ".cpp": "c", ".hpp": "c", ".cc": "c", ".php": "c"}
+            ".cpp": "c", ".hpp": "c", ".cc": "c", ".php": "c", ".gd": "gd"}
 KEYWORDS = {"if", "for", "while", "switch", "catch", "return", "else", "new", "throw", "case", "yield", "await", "goto", "using", "delete",
             "foreach", "lock", "synchronized", "sizeof", "function", "typeof", "do", "try"}
 
@@ -58,6 +58,49 @@ def _py(text):
                         out.append({"name": t.id, "kind": "const", "start": n.lineno, "end": n.end_lineno or n.lineno, "sig": re.sub(r"\s+#.*$", "", sig(n, 200))[:70]})
                         break
     walk(tree.body, 0, False)
+    return out
+
+
+# ---------------------------------------------------------------- GDScript (Godot) : blocs par indentation
+
+GD_DEF = re.compile(r"^(\s*)(?:static\s+)?(func|class|signal|enum|const)\s+([A-Za-z_][A-Za-z0-9_]*)")
+GD_CLASSNAME = re.compile(r"^class_name\s+([A-Za-z_][A-Za-z0-9_]*)")
+GD_VAR = re.compile(r"^((?:@[A-Za-z_]+(?:\([^)]*\))?\s*)*)(?:static\s+)?var\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _gd(text):
+    """GDScript : `class_name`, `class` internes, `func`, `signal`, `enum`, `const` et variables du niveau fichier ; fin d'un bloc = dernière ligne avant le
+    prochain code de même indentation ou moins (les lignes vides et les commentaires ne terminent pas un bloc)."""
+    lines, out = text.splitlines(), []
+
+    def indent(s):
+        return len(s) - len(s.lstrip(" \t"))
+
+    def block_end(i, base):
+        last = i
+        for j in range(i + 1, len(lines)):
+            t = lines[j].strip()
+            if not t or t.startswith("#"):
+                continue
+            if indent(lines[j]) <= base:
+                break
+            last = j
+        return last + 1
+
+    for i, s in enumerate(lines):
+        m = GD_CLASSNAME.match(s)
+        if m:
+            out.append({"name": m.group(1), "kind": "class", "start": i + 1, "end": i + 1, "sig": s.strip()[:110]})
+            continue
+        m = GD_DEF.match(s)
+        if m:
+            kind = {"func": "func", "class": "class", "signal": "signal", "enum": "enum", "const": "const"}[m.group(2)]
+            multi = m.group(2) in ("func", "class") or (m.group(2) == "enum" and "}" not in s)
+            out.append({"name": m.group(3), "kind": kind, "start": i + 1, "end": block_end(i, indent(s)) if multi else i + 1, "sig": s.strip().rstrip(":").strip()[:110]})
+            continue
+        m = GD_VAR.match(s)
+        if m and indent(s) == 0:
+            out.append({"name": m.group(2), "kind": "var", "start": i + 1, "end": i + 1, "sig": re.sub(r"\s+#.*$", "", s.strip())[:110]})
     return out
 
 
@@ -236,7 +279,7 @@ def outline(path, text):
     k = kind_of(path)
     if not k or len(text) > MAX_FILE:
         return None
-    items = {"py": _py, "js": _js, "html": _html, "md": _md, "go": _go, "rs": _rs, "c": _c}[k](text)
+    items = {"py": _py, "js": _js, "html": _html, "md": _md, "go": _go, "rs": _rs, "c": _c, "gd": _gd}[k](text)
     return None if items is None else _qualify(items)
 
 
@@ -297,7 +340,7 @@ def repo_map(entries, others=(), budget=9000):
     if others:
         o = list(others)
         lines.append("Autres fichiers : " + ", ".join(o[:30]) + ((" … (+%d)" % (len(o) - 30)) if len(o) > 30 else ""))
-    return "\n".join(lines) or "(aucun fichier source reconnu)"
+    return "\n".join(lines) or "(aucun fichier source reconnu : le plan ne couvre que certains langages ; liste les dossiers avec list_files et lis les fichiers avec read_file)"
 
 
 def compact_diff(old, new, context=2):

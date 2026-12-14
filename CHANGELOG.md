@@ -4,6 +4,14 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.8.5] — 2026-12-14
+Plan et lecture ciblée du code : prise en charge de GDScript (Godot). Correction.
+- **Problème** : l'outil `outline` (plan d'un fichier ou du dépôt, sans IA) ne reconnaissait pas `.gd`. Sur un projet Godot, il répondait « langage non reconnu » pour un fichier et « (aucun fichier source reconnu) » pour le dépôt : un agent y voyait du vide et en concluait que sa lecture était cassée (Hugo, projet de jeu). Le dossier `.godot` (cache d'import) n'était pas non plus exclu.
+- **Correction** : `outline`, la lecture d'un symbole (`read_symbol`) et le plan du dépôt reconnaissent GDScript : `class_name`, classes internes, `func` (dont `static`), `signal`, `enum`, `const` et variables du niveau fichier, avec leurs lignes ; la fin d'un bloc se déduit de l'indentation (lignes vides et commentaires ignorés). Le dossier `.godot` est exclu du plan.
+- Quand rien n'est reconnu, le plan dit comment continuer (« liste les dossiers avec list_files et lis les fichiers avec read_file ») au lieu de rester muet.
+- Les scènes et ressources (`.tscn`, `.tres`, `project.godot`) restent lisibles avec `read_file` ; elles ne sont pas analysées.
+- Tests : symboles GDScript, bornes d'un bloc, exclusion de `.godot`, message sans fichier reconnu.
+
 ## [1.8.4] — 2026-12-14
 Git local : `git_log` / `git_show` ne laissent plus un agent lire sa propre branche sans le savoir. Correction.
 - **Problème** : seul le paramètre exact `rev` était reconnu. Un agent qui écrivait `"branch":"develop"` ou `"ref":"develop"` voyait son paramètre **ignoré en silence** et lisait l'historique de sa propre branche, en retard sur la cible. Il en concluait à tort qu'une MR n'était pas fusionnée (Léna sur la MR #4 : sa branche s'arrêtait à la fusion de la MR #7).

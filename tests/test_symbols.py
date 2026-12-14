@@ -383,3 +383,50 @@ class Prompt(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+GD = """class_name GameClock
+extends Node
+
+signal hour_changed(hour: int)
+const TIME_SCALE := 60.0
+@export var speed: float = 1.0
+
+# commentaire
+func _process(delta):
+	_t += delta
+
+	if _t > 1.0:
+		skip()
+
+static func make() -> GameClock:
+	return GameClock.new()
+
+class Inner:
+	func f():
+		pass
+"""
+
+
+class GDScript(unittest.TestCase):
+    """V1.8.5 : un projet Godot n'a plus un plan vide (.gd était un langage non reconnu)."""
+
+    def test_symboles_gdscript(self):
+        it = symbols.outline("scripts/game_clock.gd", GD)
+        self.assertIsNotNone(it)
+        q = {i["qual"]: i for i in it}
+        for n in ("GameClock", "hour_changed", "TIME_SCALE", "speed", "_process", "make", "Inner", "Inner.f"):
+            self.assertIn(n, q)
+        self.assertEqual((q["_process"]["start"], q["_process"]["end"]), (9, 13))                  # les lignes vides internes ne terminent pas le bloc
+        self.assertEqual(q["make"]["start"], 15)
+        self.assertEqual(q["Inner.f"]["depth"], 1)
+        self.assertEqual(q["hour_changed"]["kind"], "signal")
+
+    def test_find_et_dossier_de_cache(self):
+        it = symbols.outline("a.gd", GD)
+        self.assertEqual(symbols.find(it, "Inner.f")[0]["start"], 19)
+        self.assertTrue(symbols.skip_dir(".godot"))
+
+    def test_message_quand_rien_nest_reconnu(self):
+        self.assertIn("list_files", symbols.repo_map([], []))
+
