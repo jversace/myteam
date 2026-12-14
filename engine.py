@@ -2502,6 +2502,10 @@ def work_context(u, pid, p, a, mn):
     mrs = [m for m in p.get("mrs", []) if m.get("id") and m.get("status") in MR_ACTIVE and (mn or m.get("by_id") == a["id"])]
     if mrs:
         L += ["Merge requests ouvertes :"] + ["- #%s (id %s) « %s » (%s → %s) : %s" % (m.get("n", "?"), m["id"], m.get("title", ""), m.get("from", "?"), m.get("to", "?"), m["status"]) for m in mrs]
+    done = [m for m in p.get("mrs", []) if m.get("id") and m.get("status") == "fusionnée"]
+    if done:
+        L.append("Merge requests déjà fusionnées (statut de l’application, il fait foi) : " + ", ".join("#%s → %s" % (m.get("n", "?"), m.get("to", "?")) for m in done[-12:])
+                 + (". Pour le vérifier dans git : git_log avec rev=<cible> ; git_log sans rev montre TA branche, qui ne contient les fusions qu’après sync." if git_agent(p, a) else "."))
     if git_agent(p, a):
         try:
             lg, wt = git_workspace(u, pid, p, a)
@@ -4697,7 +4701,7 @@ def git_merge_mr(u, pid, mid):
         return _close_mr_in(pp, mid, "fusionnée", "Fusionnée dans %s (git local)." % m["to"])
     ready = mp(u, pid, f)
     spawn(tick, u, pid)
-    return "Merge request #%s fusionnée dans %s.%s%s" % (m["n"], m["to"], (" Tâches désormais débloquées : %s." % ", ".join("« %s »" % x for x in (ready or []))) if ready else "",
+    return "Merge request #%s fusionnée dans %s%s.%s%s" % (m["n"], m["to"], (" (commit %s)" % str(r["sha"])[:7]) if r.get("sha") else "", (" Tâches désormais débloquées : %s." % ", ".join("« %s »" % x for x in (ready or []))) if ready else "",
                                                           (" Attention : " + " ; ".join(notes) + ".") if notes else "")
 
 

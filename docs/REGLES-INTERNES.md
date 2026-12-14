@@ -30,6 +30,7 @@
 | R18 | Ne peut ni exécuter ni modifier un contrôle automatique, seulement le **proposer** (`propose_check`) avec une explication non technique ; toute modification redemande l'approbation ; échec bloquant → corriger. |
 | R19 | Une interruption (message, workflow, suivi) ne remplace pas la tâche en cours : répondre, puis reprendre sans attendre ; la section « Ta tâche en cours » fait foi, pas la mémoire. |
 | R20 | Pour agir : terminer la réponse par un ou plusieurs blocs ```action```; sans bloc, simple texte. |
+| R21 | Sur un **worktree git local** : pour savoir si une MR est fusionnée, fait foi son statut dans l'application ou `git_log` avec `rev=<cible>` ; `git_log` sans `rev` montre sa propre branche (sans les fusions avant `sync`) : ne jamais en conclure qu'une MR n'est pas fusionnée ; vérifier avant de bloquer quiconque. |
 
 ## Droits et autonomie (`rights.py`)
 

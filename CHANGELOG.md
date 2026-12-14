@@ -4,6 +4,14 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.8.2] — 2026-12-13
+Git local : éviter que la confusion « MR non fusionnée » revienne. Amélioration.
+- **Règle par défaut (mode git local)** : pour savoir si une MR est fusionnée, fait foi son statut dans l'application, ou `git_log` avec `rev=<cible>` ; `git_log` sans `rev` montre la branche de l'agent et n'autorise jamais à conclure qu'une MR n'est pas fusionnée ; vérifier avant de bloquer les autres. Elle est recalculée à chaque tour : elle s'applique aussi aux projets existants, sans migration. Règle fixe du mode git local (non remplaçable par une règle du projet).
+- **Contexte de travail** (`get_work_context`) : nouvelle ligne « Merge requests déjà fusionnées (statut de l'application, il fait foi) : #3 → develop, … », avec le moyen de vérifier dans git.
+- **Résultat d'une fusion** : indique le commit obtenu dans la cible (« fusionnée dans develop (commit 4608b4c) »), que l'agent peut retrouver avec `git_log` + `rev`.
+- Texte de la règle volontairement court (budget de tokens des règles respecté).
+- Tests : commit dans le message de fusion, MR fusionnées dans le contexte de travail (718 tests).
+
 ## [1.8.1] — 2026-12-13
 Git local : un agent peut lire l'historique de `develop`. Correction.
 - **Problème** : l'action `git_log` ne montre que les commits de la **branche de l'agent** (son worktree). Léna, qui valide les merge requests, la lisait comme l'historique de `develop`, n'y voyait aucune fusion (sa propre branche ne les contient qu'après `sync`) et en concluait que les fusions n'avaient pas eu lieu, alors que l'application les avait faites (MR « fusionnée dans develop (git local) »).

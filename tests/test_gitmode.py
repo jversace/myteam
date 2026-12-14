@@ -254,7 +254,12 @@ class Mr(Base):
         engine.submit_mr("u", "p1", "a2", "Tâche : X")
         r = engine.apply_mr_review("u", "p1", self.mr()["id"], "Alice", "approved", "ok")
         self.assertIn("fusionnée dans develop", r)
+        self.assertRegex(r, r"fusionnée dans develop \(commit [0-9a-f]{7}\)")                      # V1.8.2 : le commit obtenu dans la cible est indiqué
         self.assertEqual(self.mr()["status"], "fusionnée")
+        ctx = self.act("a3", "get_work_context")[1]                                                # V1.8.2 : MR déjà fusionnées visibles de tout agent, avec le moyen de vérifier
+        self.assertIn("déjà fusionnées", ctx)
+        self.assertIn("#%s → develop" % self.mr()["n"], ctx)
+        self.assertIn("git_log avec rev=", ctx)
         lg = engine.git_repo("u", "p1", proj())
         self.assertEqual(sh(lg.root, "show", "develop:src/x.py"), "print(1)\n")
         self.assertTrue(any("Merge MR #1" in c["m"] for c in proj()["commits"]))

@@ -81,6 +81,9 @@ MODULES = {
         ("worktree", "worktree",
          "Worktree à toi seul, sans verrou ; rien n’est enregistré sans commit ; seulement status/commit/diff/search/sync/git_log/"
          "git_show, aucune commande git libre. Fin de tâche : soumission automatique."),
+        ("fusions", "fusions",
+         "MR fusionnée ? Fait foi : son statut dans l’application, ou git_log avec rev=<cible>. git_log sans rev = TA branche (sans "
+         "les fusions avant sync) : n’en conclus jamais qu’une MR n’est pas fusionnée ; vérifie avant de bloquer quiconque."),
     ],
 }
 
