@@ -237,7 +237,7 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 os.environ["APM_GITHUB_API"] = "http://127.0.0.1:%d" % srv.server_port
 os.environ["APM_DATA"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import ai, engine, github, store  # noqa: E402
+import ai, engine, github, perimeter, store  # noqa: E402
 import project_rules as prules  # noqa: E402
 from ai import Reply  # noqa: E402
 from store import Err  # noqa: E402
@@ -2950,6 +2950,169 @@ class P0Fiabilite(unittest.TestCase):
         h = lambda path, body: got.append("tools" in body) or (200, {"choices": [{"message": {"content": "ok"}}], "usage": {}})
         ai.call_ai({"apiKey": "k", "url": self.serveur(h), "kind": "openai", "model": "m", "tools_native": "off"}, self.sys_natif(), [{"role": "user", "content": "x"}])
         self.assertEqual(got, [False])
+
+
+class P1Perimetres(unittest.TestCase):
+    """V1.10.0 — P1 : périmètres des modules, contrats d'interface, fusion automatique, contrôles inexécutables."""
+    def setUp(self):
+        reset()
+        st = make_state()
+        pr = st["projects"][0]
+        pr["agents"].append({"id": "a3", "name": "Carl", "service": "s1", "role": "r2", "branch": "agent/carl", "canBug": False, "talk": [], "history": [], "notes": ""})
+        pr["modules"] = [{"id": "m1", "name": "Socle", "desc": "Noyau", "owner": "a2", "paths": "scripts/core/**\ndocs/socle.md", "contract": "contracts/socle.md",
+                          "contract_owner": "a3", "contract_state": "draft"},
+                         {"id": "m2", "name": "Libre", "desc": ""}]
+        pr["tasks"] = [{"id": "t1", "parent": "", "title": "Impl socle", "desc": "", "who": "a2", "status": "à faire", "modules": ["m1"], "by": ""},
+                       {"id": "t2", "parent": "", "title": "Contrat socle", "desc": "", "who": "a3", "status": "à faire", "modules": ["m1"], "by": ""}]
+        store.wj(store.state_path("u"), st)
+        self.sp = mock.patch.object(engine, "spawn", lambda *a, **k: None)
+        self.sp.start()
+
+    def tearDown(self):
+        self.sp.stop()
+
+    def act(self, aid, **x):
+        n, back = engine.do_act("u", "p1", aid, x, 0)
+        return n, back or ""
+
+    def test_motifs(self):
+        m = perimeter.match
+        self.assertTrue(m("scripts/core/a/b.gd", "scripts/core/**") and m("scripts/core/a.gd", "scripts/core/*.gd") and m("docs/x.md", "docs/") and m("project.godot", "project.godot"))
+        self.assertFalse(m("scripts/core/a/b.gd", "scripts/core/*.gd") or m("scripts/other/a.gd", "scripts/core/**") or m("docsx/a", "docs/") or m("a.gd", ""))
+        self.assertTrue(m("docs/sub/x.md", "docs") and not m("docsx/x.md", "docs"))
+        self.assertEqual(perimeter.globs("a/**, b/\n# commentaire\n\n c.md "), ["a/**", "b/", "c.md"])
+
+    def test_ecriture_hors_perimetre_refusee_avec_la_marche_a_suivre(self):
+        n, back = self.act("a3", do="write_file", path="scripts/core/clock.gd", content="x", message="m")
+        self.assertIn("Hors périmètre", back)
+        self.assertIn("Socle", back)
+        self.assertIn("Bob", back)
+        self.assertIn("notify", back)
+        n, back = self.act("a3", do="write_file", path="README.md", content="x", message="m")            # hors de tout module : libre
+        self.assertNotIn("Hors périmètre", back)
+
+    def test_proprietaire_et_agent_principal_peuvent_ecrire(self):
+        for aid in ("a2", "a1"):
+            n, back = self.act(aid, do="write_file", path="scripts/core/clock.gd", content="x", message="m")
+            self.assertNotIn("Hors périmètre", back)
+
+    def test_contrat_brouillon_reserve_au_redacteur_puis_fige_pour_tous(self):
+        n, back = self.act("a2", do="write_file", path="contracts/socle.md", content="v1", message="m")
+        self.assertIn("Contrat réservé", back)
+        self.assertIn("Carl", back)
+        n, back = self.act("a3", do="write_file", path="contracts/socle.md", content="# Contrat v1", message="docs: contrat")
+        self.assertNotIn("Contrat", back.split(":")[0])
+        n, back = self.act("a3", do="contract_freeze", module="Socle")
+        self.assertIn("figé en version 1", back)
+        p = proj()
+        self.assertEqual((p["modules"][0]["contract_state"], p["modules"][0]["contract_ver"]), ("frozen", 1))
+        self.assertTrue(any("FIGÉ en version 1" in i["text"] for i in next(a for a in p["agents"] if a["id"] == "a2")["inbox"]))   # le consommateur est prévenu
+        for aid in ("a3", "a2"):                                                                               # figé : personne n'écrit, pas même le rédacteur
+            n, back = self.act(aid, do="write_file", path="contracts/socle.md", content="v2", message="m")
+            self.assertIn("Contrat figé", back)
+
+    def test_unfreeze_exige_une_raison_previent_et_autorise_la_modification(self):
+        self.act("a3", do="contract_freeze", module="Socle")
+        n, back = self.act("a3", do="contract_unfreeze", module="Socle")
+        self.assertIn("pourquoi", back)
+        n, back = self.act("a2", do="contract_unfreeze", module="Socle", why="x")
+        self.assertIn("seul le rédacteur", back)
+        n, back = self.act("a3", do="contract_unfreeze", module="Socle", why="ajout d'un signal")
+        self.assertIn("brouillon", back)
+        self.assertEqual(proj()["modules"][0]["contract_state"], "draft")
+        self.assertTrue(any("BROUILLON" in i["text"] for i in next(a for a in proj()["agents"] if a["id"] == "a2")["inbox"]))
+        n, back = self.act("a3", do="contract_freeze", module="Socle")
+        self.assertEqual(proj()["modules"][0]["contract_ver"], 2)                                               # +1 à chaque figeage
+        self.assertIn("déjà figé", self.act("a3", do="contract_freeze", module="Socle")[1])
+        self.assertIn("aucun module", self.act("a3", do="contract_freeze", module="Libre")[1])
+
+    def test_tache_liee_a_un_contrat_brouillon_attend_sauf_celle_du_redacteur(self):
+        p = proj()
+        t1, t2 = p["tasks"]
+        self.assertEqual(engine.deps_unmet(p, t1), ["le contrat du module « Socle » (à figer par Carl)"])
+        self.assertEqual(engine.deps_unmet(p, t2), [])                                                           # le rédacteur écrit justement ce contrat
+        self.act("a3", do="contract_freeze", module="Socle")
+        p = proj()
+        self.assertEqual(engine.deps_unmet(p, p["tasks"][0]), [])
+
+    def test_actions_de_contrat_proposees_seulement_si_utiles(self):
+        p = proj()
+        self.assertTrue(engine.action_applies(p, p["agents"][2], "contract_freeze"))                             # Carl rédige un contrat
+        self.assertTrue(engine.action_applies(p, p["agents"][0], "contract_unfreeze"))                           # l'agent principal aussi
+        self.assertFalse(engine.action_applies(p, p["agents"][1], "contract_freeze"))
+        p["modules"] = [m for m in p["modules"] if m["id"] != "m1"]
+        self.assertFalse(engine.action_applies(p, p["agents"][2], "contract_freeze"))
+
+    def test_prompt_et_contexte_montrent_perimetre_et_contrat(self):
+        p = proj()
+        line = perimeter.module_line(p, p["modules"][0])
+        self.assertIn("propriétaire : Bob", line)
+        self.assertIn("scripts/core/**", line)
+        self.assertIn("contrat : contracts/socle.md (brouillon)", line)
+        self.assertEqual(perimeter.module_line(p, p["modules"][1]), "- Libre : ")
+        self.assertIn(line, engine.sys_prompt(p, p["agents"][1]))
+
+    # -- fusion automatique
+    def test_decision_de_fusion_automatique(self):
+        d = perimeter.auto_merge_decision
+        ok = [{"name": "t", "ok": True, "blocking": True}]
+        p = {"merge_policy": "auto", "modules": [{"contract": "contracts/a.md"}], "protected": "project.godot"}
+        self.assertEqual(d({}, ["a.gd"], ok), (False, ""))                                                       # politique par défaut : validation par un agent
+        self.assertTrue(d(p, ["a.gd"], ok)[0])
+        self.assertIn("aucun contrôle bloquant", d(p, ["a.gd"], [{"name": "t", "ok": True, "blocking": False}])[1])
+        self.assertIn("pas verts", d(p, ["a.gd"], [{"name": "t", "ok": False, "blocking": True}])[1])
+        self.assertIn("pas verts", d(p, ["a.gd"], ok, note="échec transmis")[1])
+        self.assertIn("contracts/a.md", d(p, ["a.gd", "contracts/a.md"], ok)[1])                                  # contrat : toujours relu
+        self.assertIn("project.godot", d(p, ["project.godot"], ok)[1])
+
+    def mr(self, **kw):
+        st = store.load("u")
+        pr = st["projects"][0]
+        pr["merge_policy"] = "auto"
+        pr["mrs"] = [{**{"id": "r1", "n": 5, "from": "agent/bob", "to": "develop", "by": "Bob", "by_id": "a2", "task": "t1", "status": "ouverte", "git": True,
+                         "checks": [{"name": "tests", "ok": True, "blocking": True}]}, **kw}]
+        pr["tasks"][0]["status"] = "à vérifier"
+        store.wj(store.state_path("u"), st)
+
+    def test_fusion_automatique_sans_validateur(self):
+        self.mr()
+        merged = []
+        with mock.patch.object(engine, "sync_mrs", lambda *a, **k: None), mock.patch.object(engine, "mr_files", lambda *a: ["scripts/core/a.gd"]), mock.patch.object(engine, "merge_mr", lambda u, pid, mid: merged.append(mid) or "Fusionnée."), \
+                mock.patch.object(engine, "ask", lambda *a, **k: self.fail("aucun validateur attendu")), mock.patch.object(engine, "call_ai", lambda *a: self.fail("aucun appel IA")):
+            engine.review_mr("u", "p1", "r1")
+        p = proj()
+        self.assertEqual((merged, p["mrs"][0].get("auto")), (["r1"], True))
+        self.assertTrue(any("fusion automatique" in x["text"] for x in p["log"]))
+
+    def test_fusion_automatique_refusee_pour_fichier_protege_ou_controle_rouge(self):
+        self.mr()
+        p = proj()
+        with mock.patch.object(engine, "mr_files", lambda *a: ["contracts/socle.md"]):
+            self.assertFalse(engine.auto_merge_try("u", "p1", p, p["mrs"][0]))
+        self.assertTrue(any("validation par un agent" in x["text"] and "contracts/socle.md" in x["text"] for x in proj()["log"]))
+        self.mr(checks=[{"name": "tests", "ok": False, "blocking": True}])
+        p = proj()
+        with mock.patch.object(engine, "mr_files", lambda *a: ["a.gd"]):
+            self.assertFalse(engine.auto_merge_try("u", "p1", p, p["mrs"][0]))
+
+    def test_verification_automatique_de_la_tache_apres_fusion_automatique(self):
+        self.mr(status="fusionnée", auto=True)
+        st = store.load("u")
+        st["projects"][0]["task_check"] = "auto"
+        store.wj(store.state_path("u"), st)
+        with mock.patch.object(engine, "ask", lambda *a, **k: self.fail("aucun vérificateur attendu")), mock.patch.object(engine, "call_ai", lambda *a: self.fail("aucun appel IA")):
+            engine.review_task("u", "p1", "t1")
+        t = proj()["tasks"][0]
+        self.assertEqual(t["status"], "terminée")
+        self.assertEqual(t["reviewed"]["by"], "Application (fusion automatique)")
+
+    # -- contrôles inexécutables
+    def test_reconnaissance_des_controles_inexecutables(self):
+        r = {"ok": False, "rc": 1, "secs": 0.1, "timed_out": False, "tail": "'godot' n’est pas reconnu en tant que commande interne ou externe"}
+        self.assertTrue(engine.UNRUNNABLE.search(r["tail"]))
+        self.assertTrue(engine.UNRUNNABLE.search("bash: godot: command not found"))
+        self.assertFalse(engine.UNRUNNABLE.search("FAILED test_x: expected 3 got 4"))
+        self.assertFalse(engine.UNRUNNABLE.search("Fichier de ressource introuvable dans le test"))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.9.0** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.10.0** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -165,6 +165,10 @@ Quand une nouvelle décision remplace une ancienne sur le même sujet, l'ancienn
 - **Filtre d'affichage** (en haut de l'onglet) : **Toutes** ou **Non terminées**. Une tâche terminée reste visible tant qu'une de ses sous-tâches ne l'est pas. Le choix est mémorisé dans le navigateur ; il ne change aucune donnée.
 
 #### Modules
+
+**Périmètre et contrat** (fenêtre du module). *Propriétaire* + *fichiers* : seul le propriétaire (et l'agent principal) peut écrire dans ces fichiers ; les autres lui écrivent avec `notify`. *Contrat* : fichier décrivant les interfaces du module (API, signaux, invariants), avec son *rédacteur* et son état, **brouillon** ou **figé** (version +1 à chaque figeage). Tant que le contrat est en brouillon, les tâches liées au module ne démarrent pas (sauf celle du rédacteur) ; une fois figé, il ne se modifie plus sans repasser en brouillon (`contract_unfreeze` avec une raison, les agents concernés sont prévenus). Motifs de fichiers : un par ligne, `*` (dans un dossier), `**` (toute profondeur), `dossier/`, ou fichier exact. Sans propriétaire ni contrat, un module ne change rien.
+
+**Fusion automatique des merge requests** (onglet Git > *Fusion des merge requests*). En mode git local, une merge request est fusionnée sans validateur quand tous les contrôles bloquants sont verts (il en faut au moins un dont l'état de référence est vert) et qu'elle ne touche aucun fichier protégé (contrats des modules et motifs que vous listez). Sinon elle est relue par l'agent principal, et la raison est notée dans l'historique. Option : accepter automatiquement la tâche liée à une MR ainsi fusionnée.
 Les grands blocs fonctionnels du projet : **Nouveau module**, **Modifier**, **Supprimer**. Une tâche ou un bug peut être rattaché à **plusieurs** modules.
 
 #### Équipe
@@ -524,6 +528,8 @@ Pour un projet **seul**, seuls les rôles cités par les workflows sont repris (
 | Modifier règles et instructions en continu pendant que les agents travaillent | **Grouper** les modifications | Le début du prompt est mis en cache (environ 5 minutes chez Anthropic) ; le modifier fait perdre l'économie |
 | Spécifications en un seul bloc de texte | Des **sections à titres clairs** qui citent les modules concernés | Au-delà d'une certaine taille, l'agent reçoit un sommaire et ne lit que les sections liées à sa tâche |
 | Une étape de workflow « agent » pour une action mécanique (changer un statut, notifier, lancer une tâche) | Une **étape système** | Zéro token, zéro ambiguïté |
+| Des agents qui se marchent dessus ou codent avant que les interfaces soient décidées | Un **propriétaire** et des **fichiers** par module, un **contrat figé** avant le code | L'application refuse les écritures hors périmètre et retient les tâches tant que le contrat n'est pas figé |
+| Des merge requests relues une à une alors que les contrôles les valident | **Fusion automatique** (Git > Fusion des merge requests) | 0 token de relecture quand les contrôles bloquants sont verts et qu'aucun fichier protégé n'est touché |
 | Un workflow à minuterie qui se lance même quand il n'y a rien à faire | Un **pré-filtre** (tâche sans agent, bug à planifier…) | L'application évalue la condition sans IA : pas de conversation à vide |
 | Demander à un agent d'écrire ce qu'un autre doit savoir | Une **notification** entre agents ou une instruction | Une notification se dépose sans appel IA |
 | Demander à un agent de « vérifier en relisant » | Un **contrôle automatique** (tests, lint) | L'application l'exécute et ne renvoie que la fin utile de la sortie |

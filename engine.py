@@ -25,6 +25,7 @@ import rights
 import rulebook
 import skills
 import ai
+import perimeter
 from ai import call_ai, System
 from rights import by_id, mod_ids, now, uid, roles_of
 from store import DATA, Err, load, mutate
@@ -98,6 +99,8 @@ ACTION_LINES = [
     '{"do":"get_work_context"} : en UN appel, sans coût : tes tâches ouvertes, les blocages qui te concernent, tes merge requests, l’état de ton espace (git : fichiers modifiés, avance/retard ; répertoire local : verrous)',
     '{"do":"submit_task","id":"<id de la tâche>","summary":"<compte rendu précis>"} : terminer ta tâche en UN appel : commit éventuel, soumission (merge request) ou libération des verrous, puis statut « à vérifier » ; refusé avec le motif si les contrôles ou un conflit l’empêchent (la tâche reste en cours)',
     '{"do":"finish","status":"done|blocked","summary":"<compte rendu précis si done ; la question précise si blocked>","options":["<choix possibles, si blocked>"]} : TERMINER le tour de ta tâche en cours (sans id à fournir) : done = fait (comme submit_task : commit, merge request, statut « à vérifier ») ; blocked = tu poses ta question à l’utilisateur (comme ask_user) et la tâche attend sa réponse. Tant que tu n’appelles pas finish, tu continues : enchaîne les actions sans t’arrêter entre deux',
+    '{"do":"contract_freeze","module":"<nom du module>"} : (rédacteur du contrat ou agent principal) FIGER le contrat d’interface d’un module une fois écrit et commité : version +1, les agents concernés sont prévenus et leurs tâches liées au module peuvent démarrer',
+    '{"do":"contract_unfreeze","module":"<nom du module>","why":"<raison du changement>"} : (rédacteur du contrat ou agent principal) repasser un contrat figé en brouillon pour le modifier ; les agents concernés sont prévenus',
     '{"do":"task","title":"...","desc":"...","assignee":"<prénom>","parent":"<id de la tâche parente, vide = 1er niveau>","modules":["<module>"],"depends_on":["<id d’une tâche à terminer avant>"],"why":"<justification>"} : créer une tâche (sous-tâche libre sous tes tâches ; 1er niveau selon tes droits)',
     '{"do":"task_status","id":"<id>","status":"à faire|en cours|en attente|à vérifier","note":"<compte rendu>"} : statut d’une de tes tâches (« à vérifier » = fini de ton côté ; la clôture se fait par vérification)',
     '{"do":"task_review","id":"<id>","verdict":"accepted|rejected","comment":"<ce qui manque, si rejected>"} : (agent principal / QA) vérifier une tâche « à vérifier » : accepted seulement si le travail est réellement fait',
@@ -183,6 +186,8 @@ def action_applies(p, a, name):
         return mn and any(local_agent(p, x) and not git_agent(p, x) for x in p.get("agents", []))
     if name in ("stop_agent", "relaunch", "instruction", "spec", "spec_edit"):
         return mn
+    if name in ("contract_freeze", "contract_unfreeze"):
+        return bool(perimeter.contract_modules(p)) and (mn or any(perimeter.contract_owner(m) == a.get("id") for m in perimeter.contract_modules(p)))
     if name in GIT_ONLY:
         return mode == "git"
     if name == "propose_check":
@@ -520,7 +525,7 @@ def sys_prompt(p, a, native=False):
         "# Équipe\n" + ("\n".join("- %s (%s%s, branche %s)%s" % (x["name"], role(p, x)["name"], ", agent principal" if is_main(p, x) else "", x["branch"], "" if can(x) else " [non joignable]") for x in others) or "(seul)"),
         teamwork_text(p, a),
         "# Projet %s\n%s" % (p["name"], p.get("desc", "")),
-        "# Modules\n" + ("\n".join("- %s : %s" % (m["name"], m.get("desc", "")) for m in p.get("modules", [])) or "(aucun)"),
+        "# Modules\n" + ("\n".join(perimeter.module_line(p, m) for m in p.get("modules", [])) or "(aucun)"),
         "# Tâches (id | titre | statut | agent | parent | modules)\n" + (ts or "(aucune)"),
         ("# Bugs ouverts (id | titre | gravité | statut | modules)\n" + bs) if bs else "",
         ("# Décisions en attente de l’utilisateur\n" + "\n".join("- %s (%s)" % (d.get("question") or (d["payload"].get("title") or d["payload"].get("name")), d["byName"]) for d in pend)) if pend else "",
@@ -1004,6 +1009,8 @@ def do_act(u, pid, aid, x, depth, ctx=None):
             return submit_task_act(u, pid, p, a, x, mn, depth, ctx)
         if kind == "finish":
             return finish_act(u, pid, p, a, x, mn, depth, ctx)
+        if kind in ("contract_freeze", "contract_unfreeze"):
+            return contract_act(u, pid, p, a, x, kind, mn)
         if kind == "spec_edit":
             return spec_edit_act(u, pid, p, a, x, mn, depth, ctx)
         if kind == "propose_check":
@@ -1725,6 +1732,9 @@ def file_act(u, pid, p, a, x, kind, t0=0):
                  "pour garder une information d’un tour à l’autre, note-la avec l’action context. Si tu es réellement bloqué, dis-le (ask_user)." % n)
         return r
     if kind in ("edit_file", "write_chunk", "write_file", "delete_file"):
+        why = perimeter.check_write(p, a, x.get("path"), is_main(p, a))      # propriétaire du module, contrat figé : refus factuel avec la marche à suivre
+        if why:
+            return refuse(why)
         r = _file_write(u, pid, p, a, x, kind, t0)
         if r[1] is None or kind == "write_chunk" and r[0] != r[1]:      # écriture réussie : les relectures de ce fichier repartent de zéro
             with CHUNK_LOCK:
@@ -2552,6 +2562,9 @@ def work_context(u, pid, p, a, mn):
         d = deps_unmet(p, t)
         L.append("- %s « %s » [%s]%s%s" % (t["id"], t["title"], t["status"], (" — attend : " + ", ".join(d)) if d else "", (" — en attente de décision" if t.get("blocked") else "")))
     L = ["Tes tâches :"] + (L or ["- (aucune tâche ouverte)"])
+    own = [perimeter.module_line(p, m) for m in p.get("modules", []) if m.get("owner") == a["id"] or perimeter.contract_owner(m) == a["id"]]
+    if own:
+        L += ["Tes modules (périmètre et contrats) :"] + own
     bl = [i for i in diagnose(p) if mn or i["who"] in (a["name"], "Projet") or i["level"] == "bloquant"]
     L += ["Blocages :"] + ["- [%s] %s : %s" % (i["level"], i["who"], i["text"]) for i in bl]
     mrs = [m for m in p.get("mrs", []) if m.get("id") and m.get("status") in MR_ACTIVE and (mn or m.get("by_id") == a["id"])]
@@ -2721,6 +2734,45 @@ def finish_act(u, pid, p, a, x, mn, depth, ctx):
         opts = [str(o) for o in (x.get("options") or [])][:4] if isinstance(x.get("options"), list) else []
         return do_act(u, pid, a["id"], {"do": "ask_user", "question": summ, "options": opts, "task": t["id"], "recommendation": str(x.get("recommendation", ""))}, depth, ctx)
     return refuse("finish refusé : « status » vaut done (travail fait) ou blocked (question à l'utilisateur).")
+
+
+def contract_act(u, pid, p, a, x, kind, mn):
+    """`contract_freeze` / `contract_unfreeze` : cycle de vie du contrat d'interface d'un module (voir perimeter.py). Réservé à son rédacteur et à l'agent principal."""
+    refuse = lambda m: (m, m)
+    ref = str(x.get("module") or "").strip().lower()
+    m = next((m for m in p.get("modules", []) if (m.get("contract") or "").strip() and ref in (m["name"].lower(), m["id"].lower())), None)
+    if not m:
+        return refuse("%s refusé : aucun module « %s » n'a de contrat déclaré (contrats : %s)." % (kind, x.get("module"), ", ".join(c["name"] for c in perimeter.contract_modules(p)) or "aucun"))
+    co = perimeter.contract_owner(m)
+    if not (mn or co == a["id"]):
+        return refuse("%s refusé : seul le rédacteur du contrat (%s) ou l'agent principal peut le faire. Demande-le avec notify." % (kind, perimeter._name(p, co) if co else "non désigné"))
+    freeze = kind == "contract_freeze"
+    why = str(x.get("why") or "").strip()
+    if freeze == (m.get("contract_state") == "frozen"):
+        return ("", "Le contrat du module « %s » est déjà %s (version %s). Rien à faire." % (m["name"], "figé" if freeze else "en brouillon", m.get("contract_ver") or 1))
+    if not freeze and not why:
+        return refuse("contract_unfreeze refusé : indique pourquoi le contrat doit changer (« why »), les agents concernés en seront informés.")
+
+    def f(pp):
+        mm = by_id(pp["modules"], m["id"])
+        if freeze:
+            mm["contract_state"], mm["contract_ver"] = "frozen", (mm.get("contract_ver") or 0) + 1
+        else:
+            mm["contract_state"] = "draft"
+        consumers = {t.get("who") for t in pp.get("tasks", []) if m["id"] in (t.get("modules") or []) and t.get("who") and t["status"] != "terminée"}
+        txt = (("Le contrat du module « %s » est FIGÉ en version %s (%s). Lis-le avant de coder : il fait foi pour les interfaces." % (mm["name"], mm["contract_ver"], mm["contract"])) if freeze
+               else ("Le contrat du module « %s » repasse en BROUILLON (%s). Ne t'appuie pas sur ses détails tant qu'il n'est pas de nouveau figé ; tu seras prévenu." % (mm["name"], why[:300])))
+        for g in pp["agents"]:
+            if g["id"] in consumers and g["id"] != a["id"]:
+                g["inbox"] = ((g.get("inbox") or []) + [{"id": uid(), "d": now(), "from": a["name"], "kind": "info", "text": txt, "task": ""}])[-INBOX_MAX:]
+        return mm["contract_ver"], len(consumers - {a["id"]})
+    ver, n = mp(u, pid, f)
+    log(u, pid, "Système", "Vous", "Contrat du module « %s » %s par %s%s (%d agent(s) prévenu(s)).%s" % (m["name"], ("figé en version %s" % ver) if freeze else "repassé en brouillon", a["name"], "" if freeze else " : " + why[:200], n,
+                                                                                                          " Les tâches liées au module peuvent démarrer." if freeze else ""))
+    if freeze:
+        spawn(tick, u, pid)
+    return ("Contrat « %s » %s." % (m["name"], ("figé v%s" % ver) if freeze else "en brouillon"),
+            ("Contrat du module « %s » figé en version %s : %d agent(s) concerné(s) prévenu(s)." % (m["name"], ver, n)) if freeze else "Contrat du module « %s » repassé en brouillon : tu peux le modifier, puis le figer à nouveau (contract_freeze)." % m["name"])
 
 
 def lock_report(p):
@@ -3410,6 +3462,11 @@ def review_task(u, pid, tid):
         p = snap(u, pid)
         t = by_id(p["tasks"], tid)
         a = by_id(p["agents"], t.get("who")) or {"name": "?", "branch": "?"}
+        if p.get("task_check") == "auto":                  # vérification automatique : la merge request de la tâche a été fusionnée sans validateur (contrôles bloquants verts)
+            am = next((m for m in reversed(p.get("mrs", [])) if m.get("id") and m.get("task") == tid), None)
+            if am and am.get("auto") and am.get("status") == "fusionnée":
+                return apply_review(u, pid, tid, "Application (fusion automatique)", "accepted",
+                                    "Merge request #%s fusionnée automatiquement : contrôles bloquants verts, aucun fichier protégé." % am.get("n"))
         rv = pick_reviewer(p, t)
         if rv is None:                                  # personne ne peut vérifier : l'utilisateur tranche
             def ask_user(pp):
@@ -3921,7 +3978,7 @@ def deps_unmet(p, t):
         d = by_id(p["tasks"], i)
         if d and (d["status"] != "terminée" or any(m.get("task") == i and m.get("status") in ("ouverte", "conflit") for m in p.get("mrs", []))):
             out.append(d["title"])
-    return out
+    return out + perimeter.contract_unmet(p, t)
 
 
 def git_cycle_start(u, pid, p, version):
@@ -4355,12 +4412,16 @@ def propose_check(u, pid, p, a, x, mn, ctx):
            "Proposition enregistrée : l’utilisateur la lira (ton explication, la commande, le niveau de vigilance) et l’approuvera ou non ; rien ne s’exécute avant. Tu seras prévenu s’il la refuse."
 
 
+UNRUNNABLE = re.compile(r"n.est pas reconnu en tant que commande|is not recognized as an (internal|external)|command not found|\bnot found$|"
+                        r"Le chemin d.acc.s sp.cifi. est introuvable|The system cannot find the (path|file) specified|Le fichier sp.cifi. est introuvable", re.I | re.M)
+
+
 def checks_active(p, when):
     return [c for c in p.get("checks", []) if c.get("active", True) and c.get("when", "both") in (when, "both")]
 
 
 def checks_summary(results):
-    return [{k: e.get(k) for k in ("name", "ok", "blocking", "declared_blocking", "flaky")} for e in results]
+    return [{k: e.get(k) for k in ("name", "ok", "blocking", "declared_blocking", "flaky", "unrunnable")} for e in results]
 
 
 def checks_text(summary):
@@ -4369,7 +4430,7 @@ def checks_text(summary):
         return "Contrôles automatiques : aucun contrôle configuré (aucune vérification automatique n’a été faite)."
     L = []
     for e in summary:
-        tag = "bloquant" if e.get("blocking") else "informatif" + (" — pas encore bloquant : l’état de référence n’est pas vert" if e.get("declared_blocking") else "")
+        tag = ("bloquant" if e.get("blocking") else "informatif" + (" — pas encore bloquant : l’état de référence n’est pas vert" if e.get("declared_blocking") else "")) + (", NE PEUT PAS S’EXÉCUTER sur cette machine (programme introuvable)" if e.get("unrunnable") else "")
         L.append("  - %s %s (%s%s)" % ("✔" if e.get("ok") else "✖", e.get("name"), tag, ", instable : réussi au 2e essai" if e.get("flaky") else ""))
     return "Contrôles automatiques :\n" + "\n".join(L)
 
@@ -4398,19 +4459,31 @@ def run_checks(u, pid, p, cwd, when, who=""):
         if not r["ok"] and c.get("retry_once"):
             r2 = checks.run(c["command"], cwd, c.get("timeout"))
             flaky, r = r2["ok"], r2
-        res.append({"id": c["id"], "name": c["name"], "ok": r["ok"], "rc": r["rc"], "secs": r["secs"], "timed_out": r["timed_out"], "tail": r["tail"], "flaky": flaky,
-                    "declared_blocking": bool(c.get("blocking")), "blocking": bool(c.get("blocking")) and c.get("baseline") == "green", "when": when})
+        unrun = (not r["ok"]) and bool(UNRUNNABLE.search(r["tail"] or ""))     # programme introuvable : l'agent n'y peut rien, ce n'est pas un échec de son travail
+        res.append({"id": c["id"], "name": c["name"], "ok": r["ok"], "rc": r["rc"], "secs": r["secs"], "timed_out": r["timed_out"], "tail": r["tail"], "flaky": flaky, "unrunnable": unrun,
+                    "declared_blocking": bool(c.get("blocking")), "blocking": bool(c.get("blocking")) and c.get("baseline") == "green" and not unrun, "when": when})
+
+    warn = []
 
     def f(pp):
         runs = pp.setdefault("check_runs", [])
         for e in res:
-            runs.append({"d": now(), "who": who, "when": when, "name": e["name"], "ok": e["ok"], "secs": e["secs"], "blocking": e["blocking"], "flaky": e["flaky"], "tail": e["tail"][-600:]})
+            runs.append({"d": now(), "who": who, "when": when, "name": e["name"], "ok": e["ok"], "secs": e["secs"], "blocking": e["blocking"], "flaky": e["flaky"], "tail": e["tail"][-600:],
+                         "unrunnable": e["unrunnable"]})
             cc = by_id(pp.get("checks", []), e["id"])
+            if cc and e["unrunnable"] and not cc.get("unrunnable_warned"):
+                cc["unrunnable_warned"] = True
+                warn.append(e["name"])
+            elif cc and e["ok"]:
+                cc.pop("unrunnable_warned", None)
             if cc and when == "integration" and e["ok"] and cc.get("baseline") != "green":
                 cc["baseline"] = "green"
         del runs[:-MAX_CHECK_RUNS]
     if res:
         mp(u, pid, f)
+    for nm in warn:                                          # une seule fois par contrôle : sinon l'utilisateur ne sait pas pourquoi tout est rouge
+        log(u, pid, "Système", "Vous", "Le contrôle « %s » ne peut pas s’exécuter sur cette machine : programme introuvable (nom ou chemin de l’exécutable à corriger dans Git > Contrôles ; "
+                                         "utilisez le chemin complet). Il reste informatif et n’arrête aucun agent tant qu’il ne s’exécute pas." % nm)
     return {"results": res, "blocking_failed": [e for e in res if not e["ok"] and e["blocking"]], "failed": [e for e in res if not e["ok"]]}
 
 
@@ -4873,6 +4946,8 @@ def review_mr(u, pid, mid):
         m = by_id(p["mrs"], mid)
         if m.get("status") != "ouverte":
             return
+        if p.get("merge_policy") == "auto" and auto_merge_try(u, pid, p, m):
+            return
         rv = pick_mr_reviewer(p, m["by_id"])
         if rv is None:
             def ask_user(pp):
@@ -4917,6 +4992,33 @@ def review_mr(u, pid, mid):
             log(u, pid, "Système", "Vous", "Validation de la merge request impossible pour le moment : %s" % e.msg)
     finally:
         mp(u, pid, lambda pp: (by_id(pp.get("mrs", []), mid) or {}).pop("reviewing", None))
+
+
+def mr_files(u, pid, p, m):
+    """Fichiers modifiés par une merge request (git local ou GitHub) ; None si la comparaison est impossible."""
+    try:
+        if m.get("git"):
+            return git_repo(u, pid, p).compare(m["to"], m["from"], budget=1)["files"]
+        return [f["filename"] for f in github.Repo(p).compare(m["to"], m["from"]).get("files", [])]
+    except (Err, KeyError, TypeError):
+        return None
+
+
+def auto_merge_try(u, pid, p, m):
+    """Politique de fusion `auto` : fusionne SANS validateur (0 token) une merge request dont les contrôles bloquants sont verts et qui ne touche aucun fichier
+    protégé (voir perimeter.auto_merge_decision). Retourne True si elle a été traitée ici ; False : la validation par un agent suit (la raison est journalisée)."""
+    files = mr_files(u, pid, p, m)
+    ok, why = perimeter.auto_merge_decision(p, files, m.get("checks"), m.get("checks_note", "")) if files is not None else (False, "la liste des fichiers modifiés est illisible")
+    if not ok:
+        log(u, pid, "Système", "Vous", "Merge request #%s : validation par un agent (fusion automatique impossible : %s)." % (m.get("n"), why))
+        return False
+    mp(u, pid, lambda pp: (by_id(pp["mrs"], m["id"]) or {}).update(auto=True, note="Fusion automatique : contrôles bloquants verts, aucun fichier protégé."))
+    log(u, pid, "Système", "Vous", "Merge request #%s : fusion automatique (contrôles bloquants verts, aucun fichier protégé)." % m.get("n"))
+    log(u, pid, "Système", "Vous", merge_mr(u, pid, m["id"]))
+    t = by_id(snap(u, pid)["tasks"], m.get("task"))
+    if t and t["status"] == "à vérifier":
+        spawn(review_task, u, pid, t["id"])
+    return True
 
 
 def apply_mr_review(u, pid, mid, by, verdict, comment):
