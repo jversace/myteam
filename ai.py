@@ -1,6 +1,7 @@
 """Appel des API des services IA : format Anthropic ou compatible OpenAI."""
 import http.client
 import json
+import re
 import socket
 import time
 import urllib.error
@@ -14,6 +15,7 @@ class System(str):
     """Prompt système en blocs (`.blocks`, du plus stable au plus changeant) : l'API Anthropic met en cache les blocs stables
     (prompt caching). Se comporte comme une chaîne ordinaire pour les autres usages (OpenAI, chat manuel, tests)."""
     blocks = ()
+    tools = ()          # outils natifs à proposer au modèle (voir NATIVE_TOOL) ; vide = actions en blocs texte seulement
 
     @classmethod
     def of(cls, blocks):
@@ -26,6 +28,38 @@ class System(str):
 class Reply(str):
     """Texte de la réponse ; .usage = {"in": tokens d'entrée, "out": tokens de sortie} quand le fournisseur les donne."""
     usage = None
+    tool_calls = 0      # nombre d'appels d'outils natifs convertis en blocs action
+
+
+# Appels d'outils natifs (function calling) : UN outil générique « action » dont le champ `do` nomme l'action du catalogue de l'application.
+# Les arguments sont produits par l'API sous forme structurée (JSON valide, plusieurs appels possibles dans une réponse) puis ramenés au format
+# historique (blocs ```action) : le moteur, l'historique et les tests restent inchangés, seule la façon dont le modèle émet l'action change.
+NATIVE_TOOL = {"name": "action",
+               "description": "Exécute UNE action du projet. `do` = nom de l'action ; les autres champs sont ses paramètres (voir la liste des actions du prompt système). "
+                              "Plusieurs appels dans la même réponse pour les actions indépendantes.",
+               "schema": {"type": "object", "properties": {"do": {"type": "string", "description": "nom de l'action, ex. read_file, edit_file, task_status, finish"}},
+                          "required": ["do"], "additionalProperties": True}}
+NATIVE_OFF = {}      # services dont l'API a refusé les outils : identifiant -> réponse du fournisseur (repli en blocs texte pour la suite du processus)
+TRUNCATED = "\n```action\n{"      # bloc volontairement non refermé : parse_acts le signale à l'agent comme « réponse tronquée »
+
+
+def service_key(s):
+    return s.get("id") or "%s|%s" % (s.get("url", ""), s.get("model", ""))
+
+
+def native_ok(s):
+    """Les outils natifs sont proposés sauf si le service les désactive (`tools_native` = off) ou si son API les a déjà refusés."""
+    return bool(s) and (s.get("tools_native") or "auto") != "off" and service_key(s) not in NATIVE_OFF
+
+
+def tool_block(args):
+    """Ramène un appel d'outil au format historique : bloc ```action contenant le JSON (déjà valide, ou brut s'il ne l'est pas : l'agent en sera informé)."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args or "{}")
+        except ValueError:
+            return "\n```action\n%s\n```" % args
+    return "\n```action\n%s\n```" % json.dumps(args, ensure_ascii=False)
 
 
 NET_RETRIES, NET_BACKOFF = 2, (2, 6)     # coupures réseau (connexion fermée sans réponse, délai dépassé…) : nouvelles tentatives avant d'abandonner
@@ -53,11 +87,12 @@ def _post(req, direct=False):
             time.sleep(NET_BACKOFF[min(n, len(NET_BACKOFF) - 1)])
 
 
-def call_ai(s, system, messages, max_tokens=8192):
+def call_ai(s, system, messages, max_tokens=8192, native=True):
     key, url, model = s.get("apiKey", ""), s.get("url", "").rstrip("/"), s.get("model", "")
     if not key:
         raise Err(400, "Clé API manquante pour le service « %s » : ouvrez l’onglet Services IA et cliquez sur « Configurer la clé »" % s.get("name", "?"))
     anth = s.get("kind") == "anthropic"
+    tools = getattr(system, "tools", ()) if native and native_ok(s) else ()
     if anth:
         u = url + "/messages"
         hd = {"x-api-key": key, "anthropic-version": "2023-06-01"}
@@ -69,16 +104,25 @@ def call_ai(s, system, messages, max_tokens=8192):
         else:
             sysb = system
         body = {"model": model, "max_tokens": max_tokens, "system": sysb, "messages": messages}
+        if tools:
+            body["tools"] = [{"name": t["name"], "description": t["description"], "input_schema": t["schema"]} for t in tools]
+            body["tool_choice"] = {"type": "auto"}
     else:
         u = url + "/chat/completions"
         hd = {"Authorization": "Bearer " + key}
         body = {"model": model, "messages": [{"role": "system", "content": system}] + messages}
+        if tools:
+            body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["schema"]}} for t in tools]
+            body["tool_choice"] = "auto"
     hd.update({"Content-Type": "application/json", "User-Agent": "myteam/1.0"})
     req = urllib.request.Request(u, json.dumps(body).encode(), hd, method="POST")
     try:
         res = _post(req, direct=s.get("proxy") == "direct")
     except urllib.error.HTTPError as e:
         txt = e.read().decode(errors="replace")[:400]
+        if tools and e.code in (400, 422) and re.search(r"tool|function", txt, re.I):
+            NATIVE_OFF[service_key(s)] = txt[:200]     # ce service n'accepte pas les outils : repli en blocs texte, sans bruit
+            return call_ai(s, system, messages, max_tokens, native=False)
         if e.code in (429, 529):  # quota / surcharge : l'agent se suspend puis reprend
             try:
                 wait = int(e.headers.get("retry-after", "60"))
@@ -89,15 +133,27 @@ def call_ai(s, system, messages, max_tokens=8192):
             raise Err(502, "Modèle ou URL introuvable (404) : vérifiez les champs « Modèle » et « URL de base » dans Services IA > Modifier (les noms de modèles changent souvent). Réponse du fournisseur : %s" % txt)
         raise Err(502, "Erreur du service IA (%s) : %s" % (e.code, txt))
     us = res.get("usage") or {}
+    calls, cut = 0, False
     if anth:
-        text = "".join(b.get("text", "") for b in res.get("content", []))
+        text = ""
+        for b in res.get("content", []):
+            if b.get("type") == "tool_use":
+                text, calls = text + tool_block(b.get("input") or {}), calls + 1
+            else:
+                text += b.get("text", "")
+        cut = bool(calls) and res.get("stop_reason") == "max_tokens"
         cr, cw = us.get("cache_read_input_tokens", 0) or 0, us.get("cache_creation_input_tokens", 0) or 0
         usage = {"in": us.get("input_tokens", 0) + cr + cw, "out": us.get("output_tokens", 0)}
         if cr or cw:                  # détail du cache : lectures (tarif réduit) et écritures (tarif majoré)
             usage.update(cache_read=cr, cache_write=cw)
     else:
-        text = res["choices"][0]["message"]["content"] or ""
+        msg = res["choices"][0]["message"]
+        text = msg.get("content") or ""
+        for tc in msg.get("tool_calls") or []:
+            text, calls = text + tool_block((tc.get("function") or {}).get("arguments")), calls + 1
+        cut = bool(calls) and res["choices"][0].get("finish_reason") == "length"
         usage = {"in": us.get("prompt_tokens", 0), "out": us.get("completion_tokens", 0)}
-    r = Reply(text)
+    r = Reply(text + (TRUNCATED if cut else ""))
     r.usage = usage
+    r.tool_calls = calls
     return r

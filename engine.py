@@ -24,6 +24,7 @@ import tools
 import rights
 import rulebook
 import skills
+import ai
 from ai import call_ai, System
 from rights import by_id, mod_ids, now, uid, roles_of
 from store import DATA, Err, load, mutate
@@ -39,9 +40,8 @@ TIMERS = set()                        # reprises planifiées : (utilisateur, pro
 TICKING = set()                       # passages du suivi en cours : (utilisateur, projet)
 MAX_OTHER = 2                         # nouvelles tentatives automatiques après une erreur inattendue du service
 MAX_ROUNDS, MAX_ROUND_STEPS, MAX_AUTO = 6, 8, 8   # tours par tâche, étapes par tour, lancements automatiques par tâche
-NUDGE = ("Tu n’as pas déclaré la tâche terminée. Si le travail demandé est réellement fait, conclus avec task_status « à vérifier » et un compte rendu précis. "
-         "Sinon poursuis-le maintenant avec les actions ; si tu es bloqué, écris à l’agent concerné (message) ou pose la question à l’utilisateur (ask_user). "
-         "Ne t’arrête pas sur une erreur : analyse-la, corrige et continue.")
+NUDGE = ("Tu n’as pas déclaré la tâche terminée. Si le travail demandé est réellement fait : finish (status « done ») avec un compte rendu précis. "
+         "Sinon continue avec des actions ; si tu es bloqué : finish (status « blocked ») avec la question. N’abandonne pas sur une erreur : analyse, corrige, continue.")
 MISSING_WARN = 3                                    # vérifications « MR introuvable sur GitHub » avant d'avertir l'utilisateur
 MAX_RESUME = 3                                      # reprises automatiques d'une tâche après une interruption (message, workflow…) avant d'attendre l'utilisateur
 OPEN_CONFLICT, RECONCILE_EVERY = ("ouvert", "escalade", "pause"), 300   # statuts « actifs » d'un conflit ; délai entre deux vérifications (s)
@@ -54,6 +54,8 @@ F = "`" * 3
 # (bloc partagé) puis rulebook.agent_rules(mode, sujets remplacés) ; RULES = tout, pour l'analyse de cohérence.
 RULES = rulebook.all_lines()
 ACTION_HEAD = "Actions (un objet JSON par bloc %saction ... %s) :" % (F, F)
+ACTION_HEAD_NATIVE = ("Actions : appelle l’outil `action` (champ `do` = nom de l’action, autres champs = ses paramètres décrits ci-dessous), autant de fois que nécessaire dans la "
+                      "MÊME réponse pour les actions indépendantes. Un bloc %saction {json} %s dans ton texte reste accepté. Actions :" % (F, F))
 ACTION_LINES = [
     '{"do":"list_files","path":"<dossier, vide pour la racine>","agent":"<prénom ou base, facultatif>"} : lister un dossier du dépôt (ta branche, ou en lecture seule celle d’un autre agent)',
     '{"do":"read_file","path":"...","agent":"<prénom ou base, facultatif>","from_line":1,"to_line":80} : lire un fichier du dépôt (ta branche, ou en lecture seule celle d’un autre agent) ; 12 000 caractères maximum par lecture : au-delà, lis la suite avec from_line/to_line ou offset/limit (en caractères) ; une relecture identique à une lecture encore visible dans ta conversation renvoie « INCHANGÉ » (ou seulement les différences) : \"full\":true force le contenu complet',
@@ -95,6 +97,7 @@ ACTION_LINES = [
     '{"do":"note","text":"<une ligne>"} : AJOUTER une ligne à tes notes sans les renvoyer en entier (4 000 caractères maximum ; au-delà, condense avec context)',
     '{"do":"get_work_context"} : en UN appel, sans coût : tes tâches ouvertes, les blocages qui te concernent, tes merge requests, l’état de ton espace (git : fichiers modifiés, avance/retard ; répertoire local : verrous)',
     '{"do":"submit_task","id":"<id de la tâche>","summary":"<compte rendu précis>"} : terminer ta tâche en UN appel : commit éventuel, soumission (merge request) ou libération des verrous, puis statut « à vérifier » ; refusé avec le motif si les contrôles ou un conflit l’empêchent (la tâche reste en cours)',
+    '{"do":"finish","status":"done|blocked","summary":"<compte rendu précis si done ; la question précise si blocked>","options":["<choix possibles, si blocked>"]} : TERMINER le tour de ta tâche en cours (sans id à fournir) : done = fait (comme submit_task : commit, merge request, statut « à vérifier ») ; blocked = tu poses ta question à l’utilisateur (comme ask_user) et la tâche attend sa réponse. Tant que tu n’appelles pas finish, tu continues : enchaîne les actions sans t’arrêter entre deux',
     '{"do":"task","title":"...","desc":"...","assignee":"<prénom>","parent":"<id de la tâche parente, vide = 1er niveau>","modules":["<module>"],"depends_on":["<id d’une tâche à terminer avant>"],"why":"<justification>"} : créer une tâche (sous-tâche libre sous tes tâches ; 1er niveau selon tes droits)',
     '{"do":"task_status","id":"<id>","status":"à faire|en cours|en attente|à vérifier","note":"<compte rendu>"} : statut d’une de tes tâches (« à vérifier » = fini de ton côté ; la clôture se fait par vérification)',
     '{"do":"task_review","id":"<id>","verdict":"accepted|rejected","comment":"<ce qui manque, si rejected>"} : (agent principal / QA) vérifier une tâche « à vérifier » : accepted seulement si le travail est réellement fait',
@@ -122,7 +125,7 @@ def _aname(line):
 
 # Actions toujours proposées (bloc de prompt partagé) ; les autres dépendent des droits, du mode et du projet (voir action_applies).
 ACTIONS_ALWAYS = ("list_files", "outline", "read_symbol", "find_symbol", "read_file", "write_file", "edit_file", "write_chunk", "delete_file", "get_blockers", "get_work_context",
-                  "read_spec", "context", "note", "task_status", "submit_task", "ask_user")
+                  "read_spec", "context", "note", "task_status", "submit_task", "finish", "ask_user")
 ACTIONS_HIDDEN = ("instr_rewrite",)                # décrite dans la demande de consolidation, jamais dans le prompt courant
 GIT_ONLY = ("status", "commit", "diff", "search", "sync", "git_log", "git_show")
 
@@ -219,9 +222,9 @@ def action_applies(p, a, name):
     return True                                        # action inconnue de cette liste : proposée par prudence
 
 
-def actions_common():
+def actions_common(native=False):
     """Actions proposées à tous les agents : identiques pour tous, donc dans le bloc de prompt partagé (mis en cache)."""
-    return ACTION_HEAD + "\n" + "\n".join(l for l in ACTION_LINES if _aname(l) in ACTIONS_ALWAYS)
+    return (ACTION_HEAD_NATIVE if native else ACTION_HEAD) + "\n" + "\n".join(l for l in ACTION_LINES if _aname(l) in ACTIONS_ALWAYS)
 
 
 def actions_extra(p, a):
@@ -486,7 +489,7 @@ def repo_text(p, a):
         else "Aucune release en cours : tu ne peux pas soumettre de merge request tant que l’utilisateur n’en a pas démarré une.", a["branch"], ptxt)
 
 
-def sys_prompt(p, a):
+def sys_prompt(p, a, native=False):
     mn, r = is_main(p, a), role(p, a)
     others = [x for x in p["agents"] if x["id"] != a["id"]]
     can = lambda x: can_talk(a, x, mn)
@@ -522,7 +525,7 @@ def sys_prompt(p, a):
         ("# Bugs ouverts (id | titre | gravité | statut | modules)\n" + bs) if bs else "",
         ("# Décisions en attente de l’utilisateur\n" + "\n".join("- %s (%s)" % (d.get("question") or (d["payload"].get("title") or d["payload"].get("name")), d["byName"]) for d in pend)) if pend else "",
         spec_prompt(p),
-        "# Notes personnelles (ton fichier de contexte)\n" + (a.get("notes") or "(vides)"), actions_common(), focus_text(p, a),
+        "# Notes personnelles (ton fichier de contexte)\n" + (a.get("notes") or "(vides)"), actions_common(native), focus_text(p, a),
         "# Règles de l’équipe propres à ton mode de travail\n" + "\n".join(agent_rules_lines(p, a)), prules.subject_rules_text(p, a), actions_extra(p, a),
         ("# Résumé automatique de tes échanges plus anciens (ils ne sont plus dans ta conversation)\n" + a["digest"]) if a.get("digest") else "", lock_state_text(p, a), spec_task_text(p, a)]
     # Blocs du plus stable au plus changeant (prompt caching Anthropic : les deux premiers sont mis en cache) :
@@ -530,7 +533,10 @@ def sys_prompt(p, a):
     shared = [parts[0], parts[18], parts[1], parts[11], parts[12], parts[16]]
     per_agent = [parts[20], parts[21], parts[22], parts[2], parts[3], parts[4], parts[6], parts[7], parts[8], parts[9]]
     volatile = [parts[19], parts[5], parts[10], parts[13], parts[14], parts[15], parts[25], parts[24], parts[23], parts[17]]
-    return System.of(["\n\n".join(x for x in grp if x) for grp in (shared, per_agent, volatile)])
+    sp = System.of(["\n\n".join(x for x in grp if x) for grp in (shared, per_agent, volatile)])
+    if native:
+        sp.tools = (ai.NATIVE_TOOL,)
+    return sp
 
 
 ACT_RE = re.compile(r"```action\s*([\s\S]*?)```")
@@ -644,9 +650,11 @@ def shrink_history(h, keep=2, cap=400, budget=HIST_BUDGET):
     return out
 
 
-def ask(u, pid, aid, text, frm, depth=0, stats=None, relog=True, max_steps=None, fresh=False):
+def ask(u, pid, aid, text, frm, depth=0, stats=None, relog=True, max_steps=None, fresh=False, task=None):
     """Envoie un message à un agent et exécute ses actions jusqu'à sa réponse finale.
     `fresh` : appel sans mémoire (historique de l'agent ni lu ni écrit) — pour les analyses qui doivent ne voir que l'état courant.
+    `task` : id de la tâche que l'agent exécute. Tant qu'elle est « en cours », un tour d'actions réussies SANS retour à lire n'achève plus l'échange : l'agent reçoit un
+    accusé court et continue (avant, chaque écriture réussie coûtait un tour de relance « tu n'as pas déclaré la tâche terminée »).
     `stats` (facultatif) reçoit {actions, pending} : nombre d'actions exécutées, et retour non traité si les étapes sont épuisées."""
     p = snap(u, pid)
     a = by_id(p["agents"], aid)
@@ -678,7 +686,7 @@ def ask(u, pid, aid, text, frm, depth=0, stats=None, relog=True, max_steps=None,
             locks.check_stop(u, pid, aid, ctx["t0"])           # arrêté par l'agent principal / l'utilisateur : on ne fait plus rien
             if not manual:
                 check_budget(p)
-            sp = sys_prompt(p, a)
+            sp = sys_prompt(p, a, native=bool(s) and not manual and ai.native_ok(s))
             mp(u, pid, lambda pp: by_id(pp["agents"], aid).__setitem__("seen_seq", pp.get("seq", 0)))
             try:
                 out = manual_exchange(u, pid, a, s, sp, h, msg) if manual else call_ai(s, sp, h + [{"role": "user", "content": msg}])
@@ -719,12 +727,20 @@ def ask(u, pid, aid, text, frm, depth=0, stats=None, relog=True, max_steps=None,
             if errs:
                 log(u, pid, "Système", a["name"], "%d bloc(s) action de %s illisible(s) : erreur renvoyée à l’agent." % (len(errs), a["name"]))
             stats["actions"] += len(acts)
+            acks, closing = [], []
             for x in acts:
                 note, back = do_act(u, pid, aid, x, depth, ctx)
                 if note:
                     log(u, pid, "Système", a["name"], note)
                 if back:
-                    fb.append(cap_back(back))
+                    (closing if task and x.get("do") in CONCLUDE else fb).append(cap_back(back))
+                else:
+                    acks.append("✔ " + ((note or "").strip()[:240] or "action « %s » exécutée" % x.get("do")))
+            if closing and not fb and not _task_running(u, pid, aid, task):
+                break                                       # tâche conclue (« à vérifier » ou question posée) et rien d'autre à lire : l'échange est fini, pas de tour pour « lire » la confirmation
+            fb += closing
+            if not fb and acks and task and _task_running(u, pid, aid, task):
+                fb = ["Actions réussies :\n" + "\n".join(acks[:12]) + "\nContinue ta tâche ; conclus avec finish quand elle est terminée ou bloquée."]
             if not fb:
                 break
             msg = "[Application] Résultats de tes actions :\n\n" + "\n\n".join(fb)
@@ -733,6 +749,15 @@ def ask(u, pid, aid, text, frm, depth=0, stats=None, relog=True, max_steps=None,
         return final
     finally:
         work(u, pid, aid, -1)
+
+
+CONCLUDE = ("finish", "submit_task", "task_status", "ask_user")      # actions qui concluent le tour d'une tâche (statut « à vérifier », question à l'utilisateur)
+
+
+def _task_running(u, pid, aid, tid):
+    """La tâche `tid` est-elle encore « en cours » pour cet agent (pas conclue, pas mise en attente d'une décision) ?"""
+    t = by_id(snap(u, pid).get("tasks", []), tid)
+    return bool(t) and t.get("who") == aid and t.get("status") == "en cours" and not t.get("stopped")
 
 
 def num(x):
@@ -977,6 +1002,8 @@ def do_act(u, pid, aid, x, depth, ctx=None):
             return read_spec_act(p, x)
         if kind == "submit_task":
             return submit_task_act(u, pid, p, a, x, mn, depth, ctx)
+        if kind == "finish":
+            return finish_act(u, pid, p, a, x, mn, depth, ctx)
         if kind == "spec_edit":
             return spec_edit_act(u, pid, p, a, x, mn, depth, ctx)
         if kind == "propose_check":
@@ -1039,8 +1066,11 @@ def do_act(u, pid, aid, x, depth, ctx=None):
             return refuse("Changement de statut refusé.") if r is None else (r, None)
         if kind == "task_review":
             t = by_id(p["tasks"], x.get("id"))
-            if not t or t["status"] != "à vérifier":
-                return refuse("Cette tâche n’est pas en attente de vérification.")
+            if t and t["status"] != "à vérifier":                     # déjà traitée (par toi, l'utilisateur ou un autre vérificateur) : information, pas un échec
+                return ("", "Tâche « %s » déjà traitée : statut « %s »%s. Rien à faire de ton côté ; ne renvoie pas de verdict." % (
+                    t["title"], t["status"], (" (vérifiée par %s)" % t["reviewed"]["by"]) if t.get("reviewed") else ""))
+            if not t:
+                return refuse("Tâche introuvable : « %s »." % x.get("id"))
             if not (mn or lv("bug_verify") == rights.FREE):
                 return refuse("Vérification refusée pour ton rôle.")
             if t.get("who") == aid:
@@ -1146,8 +1176,12 @@ def do_act(u, pid, aid, x, depth, ctx=None):
             if not m:
                 return refuse("Merge request introuvable : « %s ». Utilise son numéro (ex. 2 pour #2) ou son id ; en attente : %s." % (
                     x.get("id"), ", ".join("#%s (id %s)" % (k.get("n"), k["id"]) for k in p.get("mrs", []) if k.get("id") and k.get("status") == "ouverte") or "aucune"))
-            if m.get("status") != "ouverte":
-                return refuse("La merge request #%s n’est pas en attente de validation : statut « %s »%s." % (m.get("n"), m.get("status"), (" (" + m["note"] + ")") if m.get("note") else ""))
+            if m.get("status") in MR_ACTIVE:                          # l'état de l'application peut être en retard sur le dépôt : on l'aligne avant de statuer
+                sync_mrs(u, pid, force=True, only=m["id"])
+                m = find_mr(snap(u, pid), m["id"]) or m
+            if m.get("status") != "ouverte":                           # déjà traitée : information factuelle (le travail n'est pas à refaire), pas un échec
+                return ("", "Merge request #%s déjà traitée : statut « %s »%s. Rien à faire de ton côté ; ne renvoie pas de verdict." % (
+                    m.get("n"), m.get("status"), (" (" + m["note"] + ")") if m.get("note") else ""))
             if not (mn or lv("mr_review") == rights.FREE):
                 return refuse("Validation de merge request refusée pour ton rôle (droit « valider les merge requests » absent).")
             if m.get("by_id") == aid:
@@ -2670,6 +2704,25 @@ def submit_task_act(u, pid, p, a, x, mn, depth, ctx):
     return "Tâche « %s » soumise : %s" % (t["title"], " ".join(notes)), "%s %s" % (note, " ".join(notes))
 
 
+def finish_act(u, pid, p, a, x, mn, depth, ctx):
+    """`finish` : conclusion explicite du tour de la tâche en cours de l'agent (sans identifiant à fournir).
+    done → submit_task ; blocked → ask_user liée à la tâche (elle passe « en attente » jusqu'à la réponse)."""
+    refuse = lambda m: (m, m)
+    mine = [t for t in p.get("tasks", []) if t.get("who") == a["id"] and t["status"] == "en cours" and not t.get("system")]
+    t = by_id(mine, x.get("id")) if x.get("id") else (mine[0] if len(mine) == 1 else None)
+    if not t:
+        return refuse("finish refusé : %s." % ("précise l'id de la tâche (plusieurs sont en cours)" if len(mine) > 1 else "aucune tâche en cours ne t'est confiée"))
+    st, summ = str(x.get("status") or "").lower(), str(x.get("summary") or x.get("question") or x.get("note") or "").strip()
+    if st in ("done", "terminé", "terminée", "fait", "ok"):
+        return submit_task_act(u, pid, p, a, {"id": t["id"], "summary": summ}, mn, depth, ctx)
+    if st in ("blocked", "bloqué", "bloquée", "question"):
+        if not summ:
+            return refuse("finish « blocked » refusé : indique la question précise dans « summary » (et les choix possibles dans « options »).")
+        opts = [str(o) for o in (x.get("options") or [])][:4] if isinstance(x.get("options"), list) else []
+        return do_act(u, pid, a["id"], {"do": "ask_user", "question": summ, "options": opts, "task": t["id"], "recommendation": str(x.get("recommendation", ""))}, depth, ctx)
+    return refuse("finish refusé : « status » vaut done (travail fait) ou blocked (question à l'utilisateur).")
+
+
 def lock_report(p):
     items = [i for i in locks.diag(p)]
     return "Verrous de fichiers (répertoire local) :\n" + ("\n".join("- [%s] %s %s" % (i["level"], i["who"], i["text"]) for i in items) if items else "(aucun verrou, personne en attente)")
@@ -3101,7 +3154,7 @@ def run_task(u, pid, tid, retry=False, note=""):
         idle = 0
         for _ in range(MAX_ROUNDS):
             stats = {}
-            r = ask(u, pid, a["id"], msg, "Application", stats=stats, max_steps=MAX_ROUND_STEPS)
+            r = ask(u, pid, a["id"], msg, "Application", stats=stats, max_steps=MAX_ROUND_STEPS, task=tid)
             if r:
                 replies.append(r)
             tt = by_id(snap(u, pid)["tasks"], tid)
@@ -3502,7 +3555,7 @@ def _wf_end(u, pid, rid, status, why):
 
 
 def workflow_start(u, pid, wfid, trigger, requester="", task="", note="", bug=""):
-    """Crée un déroulement de workflow et le lance en arrière-plan. Retourne son identifiant."""
+    """Crée un déroulement de workflow et le lance en arrière-plan. Retourne son identifiant, ou None si le pré-filtre (`guard`) d'un déclenchement automatique n'est pas satisfait."""
     p = snap(u, pid)
     wf = by_id(p.get("workflows", []), wfid)
     if not wf:
@@ -3510,6 +3563,12 @@ def workflow_start(u, pid, wfid, trigger, requester="", task="", note="", bug=""
     if not wf.get("steps"):
         raise Err(400, "Le workflow « %s » n’a aucune étape." % wf.get("name"))
     task = task if by_id(p["tasks"], task) else ""
+    if wf.get("guard") and (trigger == "minuterie" or trigger.startswith("événement")) and not prules.guard_met(p, wf["guard"]):
+        def skip(pp):                                       # rien à faire : on ne démarre rien et on n'écrit rien dans le journal (0 token)
+            stt = pp.setdefault("wf_state", {}).setdefault(wfid, {})
+            stt["skips"], stt["last_skip"] = stt.get("skips", 0) + 1, now()
+        mp(u, pid, skip)
+        return None
     runs = p.get("wf_runs", [])
     if any(r["wf"] == wfid and r["status"] == "en cours" and r.get("task", "") == task for r in runs):
         raise Err(409, "Le workflow « %s » est déjà en cours%s." % (wf["name"], " sur cette tâche" if task else ""))
@@ -4809,8 +4868,11 @@ def review_mr(u, pid, mid):
     if not mp(u, pid, claim):
         return
     try:
+        sync_mrs(u, pid, force=True, only=mid)                          # déjà fusionnée / fermée dans le dépôt : aucun appel IA, la MR ne bloque plus
         p = snap(u, pid)
         m = by_id(p["mrs"], mid)
+        if m.get("status") != "ouverte":
+            return
         rv = pick_mr_reviewer(p, m["by_id"])
         if rv is None:
             def ask_user(pp):

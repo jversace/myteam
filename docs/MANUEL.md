@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.7.1** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.9.0** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -103,6 +103,7 @@ Un **service IA** est un fournisseur de modèle : Claude (API Anthropic) ou tout
 - **Modifier** : nom, adresse (URL de base), **modèle**, **tarif** (en dollars par million de tokens, entrée et sortie : à saisir vous-même, car les tarifs changent), **points forts** et **points faibles** (pour vous souvenir à quoi chaque service sert le mieux).
 - **Révoquer** : retire le service.
 - **Proxy pour ce service** (dans **Modifier**) : *Suivre le réglage global* (défaut) ou *Toujours sans proxy* (service interne ou local).
+- **Appels d'outils natifs** (dans **Modifier**) : *Automatique* (défaut) ou *Désactivés*. Les agents déclenchent leurs actions par appel d'outil (function calling) : arguments toujours en JSON valide, plusieurs actions dans une même réponse. Si le service refuse les outils, l'application revient seule au texte. Désactivez-les seulement si un service se comporte mal avec les outils.
 
 Sans tarif, l'application compte seulement les tokens (pas le coût).
 
@@ -270,7 +271,10 @@ Un **workflow** est un enchaînement d'étapes que vous définissez dans l'ongle
 **Déclencheurs** :
 - **à votre demande** (bouton **Lancer…**, éventuellement sur une tâche cible) ;
 - **à la demande d'un agent**, si le workflow l'autorise ;
-- par une **minuterie** : tous les jours à une heure fixe (sur certains jours), ou à intervalle régulier.
+- par une **minuterie** : tous les jours à une heure fixe (sur certains jours), ou à intervalle régulier ;
+- par un **événement** (merge request ouverte, bug déclaré, statut de tâche…).
+
+**Pré-filtre** (champ *Pré-filtre* de la fenêtre du workflow) : pour les déclenchements automatiques (minuterie, événement), l'application vérifie **sans IA** qu'il y a matière : une tâche « à faire » sans agent, un bug à planifier, une merge request ouverte ou une tâche « à vérifier ». S'il n'y en a pas, rien ne démarre, rien n'est écrit dans l'historique et aucun token n'est consommé. Un lancement à votre demande n'est jamais filtré. À utiliser sur tout workflow à minuterie.
 
 **Garde-fous** : au plus 10 déroulements par heure, 20 étapes exécutées par déroulement, pas de doublon sur la même tâche. Le bouton **Simuler** montre ce qui se passerait sans rien exécuter. Les déroulements récents s'affichent avec **Reprendre** et **Arrêter**. Deux modèles sont fournis (**Depuis un modèle**) : *validation d'une tâche terminée*, et *démarrage quotidien des tâches à 8 h*.
 
@@ -294,7 +298,7 @@ Les actions **sensibles** (publier une release, pousser la release et les tags, 
 
 1. **Création** par vous, ou par un agent (selon ses droits ; le premier niveau peut vous être soumis).
 2. **Lancement automatique** : une tâche **affectée** à un agent démarre toute seule dès que ses dépendances sont satisfaites et que l'agent est libre (**une tâche à la fois par agent**). Les agents en chat manuel ne sont jamais lancés seuls. Réglage : **Lancement automatique des tâches**.
-3. **Travail** : l'agent lit, modifie, se synchronise (pull) au démarrage, se concerte avec les autres si besoin. Tant qu'il n'a pas conclu, posé une question ou signalé un blocage, il est **relancé automatiquement** (jusqu'à 6 tours).
+3. **Travail** : l'agent lit, modifie, se synchronise (pull) au démarrage, se concerte avec les autres si besoin. Il **enchaîne ses actions sans s'arrêter** tant que la tâche est en cours et conclut avec **`finish`** : *done* (travail fait, soumis à vérification) ou *blocked* (question précise pour vous). S'il s'arrête sans conclure, il est relancé automatiquement (jusqu'à 6 tours).
 4. **« À vérifier »** : une tâche n'est **jamais** « terminée » d'office. L'agent principal (ou le QA) relit le travail **réellement présent dans le dépôt** (les commits de l'agent servent de preuve) puis la **clôture**, ou la **refuse en listant ce qui manque** : l'agent reprend alors avec ce motif. Après 3 refus, la question **vous** est posée.
 5. **Terminée** (et, en mode git, merge request fusionnée).
 
@@ -520,6 +524,7 @@ Pour un projet **seul**, seuls les rôles cités par les workflows sont repris (
 | Modifier règles et instructions en continu pendant que les agents travaillent | **Grouper** les modifications | Le début du prompt est mis en cache (environ 5 minutes chez Anthropic) ; le modifier fait perdre l'économie |
 | Spécifications en un seul bloc de texte | Des **sections à titres clairs** qui citent les modules concernés | Au-delà d'une certaine taille, l'agent reçoit un sommaire et ne lit que les sections liées à sa tâche |
 | Une étape de workflow « agent » pour une action mécanique (changer un statut, notifier, lancer une tâche) | Une **étape système** | Zéro token, zéro ambiguïté |
+| Un workflow à minuterie qui se lance même quand il n'y a rien à faire | Un **pré-filtre** (tâche sans agent, bug à planifier…) | L'application évalue la condition sans IA : pas de conversation à vide |
 | Demander à un agent d'écrire ce qu'un autre doit savoir | Une **notification** entre agents ou une instruction | Une notification se dépose sans appel IA |
 | Demander à un agent de « vérifier en relisant » | Un **contrôle automatique** (tests, lint) | L'application l'exécute et ne renvoie que la fin utile de la sortie |
 | Tout confier à un modèle puissant | Un modèle **économique** pour le suivi et la coordination, un modèle **fort** pour l'architecture et le code difficile | Les prix varient de plusieurs ordres de grandeur ; notez les points forts et faibles dans *Services IA* |
