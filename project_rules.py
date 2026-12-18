@@ -13,6 +13,35 @@ WF_LATE = 6 * 3600          # une minuterie quotidienne manquée de plus de 6 h 
 WF_MAX_STEPS = 20           # garde-fou : nombre maximal d'étapes exécutées par déroulement (boucles)
 WF_MAX_PER_HOUR = 10        # garde-fou : déroulements d'un même workflow par heure
 
+# Pré-filtre (« condition de lancement ») d'un workflow : évalué par le CODE avant tout déroulement déclenché par minuterie ou par événement ;
+# condition fausse → aucun déroulement, aucune ligne de journal, aucun appel IA (avant, chaque minuterie ouvrait une conversation pour constater « rien à faire »).
+GUARDS = {"": "Aucune (se déroule à chaque déclenchement)",
+          "unassigned_todo": "Seulement s'il existe une tâche « à faire » sans agent (hors tâche parente et tâche de correction de bug)",
+          "bug_to_plan": "Seulement s'il existe un bug ouvert ou rouvert sans sous-tâche de correction, ou dont une correction n'a pas d'agent",
+          "mr_open": "Seulement s'il existe une merge request ouverte ou en conflit",
+          "task_to_verify": "Seulement s'il existe une tâche « à vérifier »"}
+
+
+def guard_met(p, guard):
+    """Le pré-filtre `guard` est-il satisfait ? Vide ou inconnu = oui (jamais de blocage silencieux sur une valeur inconnue : `lint` la signale)."""
+    tasks = p.get("tasks", [])
+    if guard == "unassigned_todo":
+        parents = {t.get("parent") for t in tasks if t.get("parent")}
+        return any(t.get("status") == "à faire" and not t.get("who") and not t.get("system") and not t.get("bug") and t["id"] not in parents for t in tasks)
+    if guard == "bug_to_plan":
+        for b in p.get("bugs", []):
+            if b.get("status") not in ("ouvert", "rouvert"):
+                continue
+            fixes = [t for t in tasks if t.get("bug") == b["id"] and t.get("status") != "terminée"]
+            if not [t for t in tasks if t.get("bug") == b["id"]] or any(not t.get("who") for t in fixes):
+                return True
+        return False
+    if guard == "mr_open":
+        return any(m.get("status") in ("ouverte", "conflit") for m in p.get("mrs", []))
+    if guard == "task_to_verify":
+        return any(t.get("status") == "à vérifier" for t in tasks)
+    return True
+
 
 def roles_of(p):
     """Rôles **globaux** rattachés au projet (`_roles`), sinon `p["roles"]` (ancien format)."""
@@ -62,6 +91,8 @@ def trigger_text(w):
     if w.get("events"):
         import system_actions
         parts.append("quand " + " ou ".join(system_actions.event_label(e) for e in w["events"]))
+    if w.get("guard") in GUARDS and w["guard"]:
+        parts.append("(déclenchement automatique seulement s'il y a matière : %s)" % GUARDS[w["guard"]].lower().replace("seulement s'il existe ", "il existe ", 1))
     return ", ".join(parts)
 
 
@@ -142,7 +173,7 @@ def subject_rules_text(p, a, h="#"):
 
 def snapshot(p):
     """État comparable des règles (pour détecter ce qui a changé entre deux communications)."""
-    keep = ("name", "desc", "enabled", "allow_agent", "schedule", "events", "steps")
+    keep = ("name", "desc", "enabled", "allow_agent", "schedule", "events", "steps", "guard")
     return {"global": (p.get("rules") or "").strip(),
             "agents": {a["id"]: (a.get("rules") or "").strip() for a in p.get("agents", [])},
             "wf": {w["id"]: {k: w.get(k) for k in keep} for w in p.get("workflows", [])}}
@@ -202,6 +233,10 @@ def lint(p):
         mode = sc.get("mode", "off")
         timer = mode != "off"
         import system_actions
+        if w.get("guard") and w["guard"] not in GUARDS:
+            add("erreur", where, "Pré-filtre inconnu : « %s » (il est ignoré : le workflow se déroule à chaque déclenchement)." % w["guard"])
+        elif w.get("guard") and not timer and not w.get("events"):
+            add("info", where, "Le pré-filtre ne s'applique qu'aux déclenchements par minuterie ou par événement ; ici le workflow ne se lance qu'à la demande, le pré-filtre est sans effet.")
         for ev in w.get("events") or []:
             if not system_actions.valid_event(ev):
                 add("erreur", where, "Événement de déclenchement inconnu : %s." % ev)

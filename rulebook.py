@@ -59,7 +59,7 @@ CORE = [
     ("protege", "protege", True,
      "Ne touche ni à .github/ ni aux .agents/."),
     ("actions", "actions", True,
-     "Pour agir, termine par un bloc action."),
+     "Pour agir, appelle l’outil action (ou un bloc action)."),
 ]
 
 # Modules par mode : (id, sujet, texte) — tous verrouillés (garde-fous du code)

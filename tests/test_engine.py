@@ -2717,5 +2717,240 @@ class EconomieLectureGithub(unittest.TestCase):
         self.assertIn("inconnu", self.act("a1", "outline", path="", agent="Zoé")[1])
 
 
+class P0Fiabilite(unittest.TestCase):
+    """V1.9.0 — P0 : appels d'outils natifs, boucle de tâche sans relances inutiles, `finish`, validations idempotentes, pré-filtre des workflows."""
+    def setUp(self):
+        reset()
+        st = make_state()
+        st["projects"][0]["tasks"] = [{"id": "t1", "parent": "", "title": "Login", "desc": "", "who": "a2", "status": "en cours", "modules": [], "by": ""}]
+        store.wj(store.state_path("u"), st)
+        self.spawned = []
+        self.sp = mock.patch.object(engine, "spawn", lambda fn, *a, **k: self.spawned.append((fn.__name__, a, k)))
+        self.sp.start()
+        engine.TIMERS.clear()
+        ai.NATIVE_OFF.clear()
+
+    def tearDown(self):
+        self.sp.stop()
+        ai.NATIVE_OFF.clear()
+
+    def act(self, aid, **x):
+        return engine.do_act("u", "p1", aid, x, 0)
+
+    # -- boucle de tâche
+    def test_succes_silencieux_sans_relance_puis_finish(self):
+        calls = []
+
+        def fake(s, system, msgs):
+            calls.append(msgs[-1]["content"])
+            if len(calls) == 1:                                                    # deux écritures indépendantes dans la même réponse
+                return ('```action\n{"do":"write_file","path":"x.py","content":"1","message":"feat: x"}\n```\n'
+                        '```action\n{"do":"write_file","path":"y.py","content":"2","message":"feat: y"}\n```')
+            return '```action\n{"do":"finish","status":"done","summary":"x et y créés"}\n```'
+        with mock.patch.object(engine, "call_ai", fake):
+            engine.run_task("u", "p1", "t1")
+        self.assertEqual(len(calls), 2)                                            # pas de tour de relance entre les écritures et la conclusion
+        self.assertTrue(calls[1].startswith("[Application] Résultats de tes actions"))
+        self.assertIn("Actions réussies", calls[1])
+        self.assertFalse(any("Tu n’as pas déclaré" in c for c in calls))
+        t = proj()["tasks"][0]
+        self.assertEqual((t["status"], t["result"]), ("à vérifier", "x et y créés"))
+        self.assertEqual((BR["agent/bob"]["x.py"], BR["agent/bob"]["y.py"]), ("1", "2"))
+
+    def test_finish_blocked_pose_la_question_et_met_la_tache_en_attente(self):
+        calls = []
+
+        def fake(s, system, msgs):
+            calls.append(1)
+            return '```action\n{"do":"finish","status":"blocked","summary":"Quel format de date ?","options":["ISO","FR"]}\n```'
+        with mock.patch.object(engine, "call_ai", fake):
+            engine.run_task("u", "p1", "t1")
+        self.assertEqual(len(calls), 1)
+        p = proj()
+        d = [x for x in p["decisions"] if x["status"] == "attente"]
+        self.assertEqual((p["tasks"][0]["status"], len(d), d[0]["question"], d[0]["options"]), ("en attente", 1, "Quel format de date ?", ["ISO", "FR"]))
+
+    def test_finish_refuse_sans_tache_ou_sans_statut(self):
+        n, back = self.act("a1", do="finish", status="done", summary="x")          # Alice n'a aucune tâche en cours
+        self.assertIn("aucune tâche en cours", back)
+        n, back = self.act("a2", do="finish", status="peut-être", summary="x")
+        self.assertIn("done", back)
+        n, back = self.act("a2", do="finish", status="blocked")
+        self.assertIn("question précise", back)
+
+    def test_finish_fait_partie_des_actions_toujours_proposees(self):
+        self.assertIn("finish", engine.ACTIONS_ALWAYS)
+        self.assertIn("finish", engine.ACTIONS)
+
+    # -- validations idempotentes
+    def test_task_review_deja_traitee_n_est_pas_un_refus(self):
+        st = store.load("u")
+        st["projects"][0]["tasks"][0].update(status="terminée", reviewed={"by": "Alice", "d": "x", "note": ""})
+        store.wj(store.state_path("u"), st)
+        note, back = self.act("a1", do="task_review", id="t1", verdict="accepted")
+        self.assertEqual(note, "")
+        self.assertIn("déjà traitée", back)
+        self.assertIn("Rien à faire", back)
+
+    def test_mr_review_deja_traitee_n_est_pas_un_refus(self):
+        st = store.load("u")
+        st["projects"][0]["mrs"] = [{"id": "m1", "n": 7, "from": "agent/bob", "to": "develop", "by": "Bob", "by_id": "a2", "task": "t1", "status": "refusée", "note": "tests manquants"}]
+        store.wj(store.state_path("u"), st)
+        note, back = self.act("a1", do="mr_review", id="#7", verdict="approved")
+        self.assertEqual(note, "")
+        self.assertIn("déjà traitée", back)
+        self.assertIn("refusée", back)
+        self.assertEqual(proj()["mrs"][0]["status"], "refusée")                       # rien n'est modifié
+
+    # -- pré-filtre des workflows
+    def wf(self, **kw):
+        return {**{"id": "w1", "name": "Affectation", "desc": "", "enabled": True, "allow_agent": False, "guard": "unassigned_todo",
+                   "schedule": {"mode": "interval", "every": 30}, "steps": [{"kind": "ask", "who": "principal", "text": "Affecte"}]}, **kw}
+
+    def test_garde_fausse_aucun_deroulement_aucun_appel_ni_journal(self):
+        st = store.load("u")
+        st["projects"][0]["workflows"] = [self.wf()]
+        store.wj(store.state_path("u"), st)
+        n_log = len(proj()["log"])
+        with mock.patch.object(engine, "call_ai", lambda *a: self.fail("aucun appel IA attendu")):
+            for trig in ("minuterie", "événement : Un bug est déclaré"):
+                self.assertIsNone(engine.workflow_start("u", "p1", "w1", trig))
+        p = proj()
+        self.assertEqual((p.get("wf_runs", []), len(p["log"]), p["wf_state"]["w1"]["skips"]), ([], n_log, 2))
+        self.assertEqual([s for s in self.spawned if s[0] == "wf_continue"], [])
+
+    def test_garde_vraie_ou_declenchement_manuel_demarre(self):
+        st = store.load("u")
+        pr = st["projects"][0]
+        pr["workflows"] = [self.wf()]
+        pr["tasks"].append({"id": "t9", "parent": "", "title": "Orpheline", "desc": "", "who": "", "status": "à faire", "modules": [], "by": ""})
+        store.wj(store.state_path("u"), st)
+        self.assertTrue(engine.workflow_start("u", "p1", "w1", "minuterie"))        # une tâche à faire sans agent : le workflow se déroule
+        st = store.load("u")
+        st["projects"][0]["tasks"] = [x for x in st["projects"][0]["tasks"] if x["id"] != "t9"]
+        st["projects"][0]["wf_runs"] = []
+        store.wj(store.state_path("u"), st)
+        self.assertTrue(engine.workflow_start("u", "p1", "w1", "utilisateur"))      # à la demande : jamais filtré
+
+    def test_gardes(self):
+        base = {"tasks": [{"id": "t1", "status": "à faire", "who": ""}, {"id": "t2", "status": "à faire", "who": "a2", "parent": "t1"}], "bugs": [], "mrs": []}
+        self.assertFalse(prules.guard_met(base, "unassigned_todo"))                 # t1 est une tâche parente (on n'affecte pas un parent) ; t2 a un agent
+        self.assertTrue(prules.guard_met({**base, "tasks": base["tasks"] + [{"id": "t3", "status": "à faire", "who": ""}]}, "unassigned_todo"))
+        self.assertFalse(prules.guard_met({"tasks": [{"id": "a", "status": "à faire", "who": "", "bug": "b1"}]}, "unassigned_todo"))
+        bug = {"id": "b1", "status": "ouvert"}
+        self.assertTrue(prules.guard_met({"tasks": [], "bugs": [bug]}, "bug_to_plan"))
+        self.assertFalse(prules.guard_met({"tasks": [{"id": "f", "bug": "b1", "who": "a2", "status": "à faire"}], "bugs": [bug]}, "bug_to_plan"))
+        self.assertTrue(prules.guard_met({"tasks": [{"id": "f", "bug": "b1", "who": "", "status": "à faire"}], "bugs": [bug]}, "bug_to_plan"))
+        self.assertTrue(prules.guard_met({"mrs": [{"status": "ouverte"}]}, "mr_open"))
+        self.assertFalse(prules.guard_met({"mrs": [{"status": "fusionnée"}]}, "mr_open"))
+        self.assertTrue(prules.guard_met({"tasks": [{"status": "à vérifier"}]}, "task_to_verify"))
+        self.assertTrue(prules.guard_met({}, "") and prules.guard_met({}, "inconnue"))
+
+    def test_lint_signale_un_pre_filtre_inconnu_ou_sans_effet(self):
+        p = {"agents": [], "workflows": [self.wf(guard="zzz"), self.wf(id="w2", name="B", schedule={"mode": "off"}, events=[])]}
+        texts = " ".join(i["text"] for i in prules.lint(p))
+        self.assertIn("Pré-filtre inconnu", texts)
+        self.assertIn("sans effet", texts)
+
+    # -- appels d'outils natifs
+    def test_prompt_natif_et_tools_attache(self):
+        p = engine.snap("u", "p1")
+        a = p["agents"][1]
+        sp = engine.sys_prompt(p, a, native=True)
+        self.assertEqual(sp.tools, (ai.NATIVE_TOOL,))
+        self.assertIn("appelle l’outil `action`", sp)
+        self.assertFalse(engine.sys_prompt(p, a).tools)
+        self.assertEqual(sp.blocks[0].replace(engine.ACTION_HEAD_NATIVE, engine.ACTION_HEAD), engine.sys_prompt(p, a).blocks[0])   # seul l'en-tête des actions change
+
+    def test_ask_propose_les_outils_au_service_sauf_si_desactives(self):
+        seen = []
+        with mock.patch.object(engine, "call_ai", lambda s, sy, m: seen.append(bool(sy.tools)) or "ok"):
+            engine.ask("u", "p1", "a2", "bonjour", "Vous")
+            st = store.load("u")
+            st["services"][0]["tools_native"] = "off"
+            store.wj(store.state_path("u"), st)
+            engine.ask("u", "p1", "a2", "encore", "Vous")
+        self.assertEqual(seen, [True, False])
+
+    def serveur(self, handler):
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                code, res = handler(self.path, body)
+                b = json.dumps(res).encode()
+                self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        sv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=sv.serve_forever, daemon=True).start()
+        self.addCleanup(sv.shutdown)
+        return "http://127.0.0.1:%d/v1" % sv.server_port
+
+    def sys_natif(self):
+        sp = ai.System.of(["a", "b"])
+        sp.tools = (ai.NATIVE_TOOL,)
+        return sp
+
+    def test_anthropic_tool_use_devient_des_blocs_action(self):
+        got = []
+
+        def h(path, body):
+            got.append(body)
+            return 200, {"content": [{"type": "text", "text": "Je lis."}, {"type": "tool_use", "id": "1", "name": "action", "input": {"do": "read_file", "path": "a.py"}},
+                                     {"type": "tool_use", "id": "2", "name": "action", "input": {"do": "note", "text": "é \"q\"\nligne"}}],
+                         "stop_reason": "tool_use", "usage": {"input_tokens": 5, "output_tokens": 3}}
+        r = ai.call_ai({"apiKey": "k", "url": self.serveur(h), "kind": "anthropic", "model": "m", "id": "sa"}, self.sys_natif(), [{"role": "user", "content": "x"}])
+        self.assertEqual(got[0]["tools"][0]["name"], "action")
+        self.assertEqual(got[0]["tools"][0]["input_schema"]["required"], ["do"])
+        self.assertEqual(got[0]["tool_choice"], {"type": "auto"})
+        clean, acts, errs = engine.parse_acts(r)
+        self.assertEqual((clean, errs, r.tool_calls), ("Je lis.", [], 2))
+        self.assertEqual(acts, [{"do": "read_file", "path": "a.py"}, {"do": "note", "text": "é \"q\"\nligne"}])     # JSON valide par construction (pas d'échappement à la main)
+
+    def test_openai_tool_calls_devient_des_blocs_action(self):
+        got = []
+
+        def h(path, body):
+            got.append(body)
+            calls = [{"id": "c1", "type": "function", "function": {"name": "action", "arguments": json.dumps({"do": "list_files", "path": ""})}},
+                     {"id": "c2", "type": "function", "function": {"name": "action", "arguments": "{pas du json"}}]
+            return 200, {"choices": [{"message": {"content": None, "tool_calls": calls}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 5, "completion_tokens": 3}}
+        r = ai.call_ai({"apiKey": "k", "url": self.serveur(h), "kind": "openai", "model": "m", "id": "so"}, self.sys_natif(), [{"role": "user", "content": "x"}])
+        self.assertEqual(got[0]["tools"][0]["function"]["name"], "action")
+        self.assertEqual(got[0]["tool_choice"], "auto")
+        clean, acts, errs = engine.parse_acts(r)
+        self.assertEqual(acts, [{"do": "list_files", "path": ""}])
+        self.assertEqual(len(errs), 1)                                              # un argument illisible est signalé à l'agent, jamais perdu en silence
+        self.assertIn("JSON illisible", errs[0])
+
+    def test_appel_tronque_signale_a_l_agent(self):
+        h = lambda path, body: (200, {"content": [{"type": "tool_use", "id": "1", "name": "action", "input": {"do": "note", "text": "début"}}], "stop_reason": "max_tokens", "usage": {}})
+        r = ai.call_ai({"apiKey": "k", "url": self.serveur(h), "kind": "anthropic", "model": "m", "id": "st"}, self.sys_natif(), [{"role": "user", "content": "x"}])
+        clean, acts, errs = engine.parse_acts(r)
+        self.assertEqual(len(acts), 1)
+        self.assertTrue(any("pas refermé" in e for e in errs))
+
+    def test_service_qui_refuse_les_outils_repli_en_texte(self):
+        got = []
+
+        def h(path, body):
+            got.append("tools" in body)
+            if "tools" in body:
+                return 400, {"error": {"message": "tools is not supported by this model"}}
+            return 200, {"choices": [{"message": {"content": "ok texte"}}], "usage": {}}
+        sv = {"apiKey": "k", "url": self.serveur(h), "kind": "openai", "model": "m", "id": "sx"}
+        self.assertEqual(str(ai.call_ai(sv, self.sys_natif(), [{"role": "user", "content": "x"}])), "ok texte")
+        self.assertIn("sx", ai.NATIVE_OFF)
+        ai.call_ai(sv, self.sys_natif(), [{"role": "user", "content": "x"}])
+        self.assertEqual(got, [True, False, False])                                 # un seul essai avec outils, puis plus jamais pour ce service
+
+    def test_outils_desactives_par_le_service(self):
+        got = []
+        h = lambda path, body: got.append("tools" in body) or (200, {"choices": [{"message": {"content": "ok"}}], "usage": {}})
+        ai.call_ai({"apiKey": "k", "url": self.serveur(h), "kind": "openai", "model": "m", "tools_native": "off"}, self.sys_natif(), [{"role": "user", "content": "x"}])
+        self.assertEqual(got, [False])
+
+
 if __name__ == "__main__":
     unittest.main()
