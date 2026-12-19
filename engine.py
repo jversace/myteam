@@ -102,6 +102,7 @@ ACTION_LINES = [
     '{"do":"contract_freeze","module":"<nom du module>"} : (rédacteur du contrat ou agent principal) FIGER le contrat d’interface d’un module une fois écrit et commité : version +1, les agents concernés sont prévenus et leurs tâches liées au module peuvent démarrer',
     '{"do":"contract_unfreeze","module":"<nom du module>","why":"<raison du changement>"} : (rédacteur du contrat ou agent principal) repasser un contrat figé en brouillon pour le modifier ; les agents concernés sont prévenus',
     '{"do":"module_set","items":[{"module":"<nom du module>","owner":"<prénom, vide = aucun>","paths":"<motifs de fichiers, un par ligne ; facultatif>"}],"why":"<justification>"} : (agent principal) PROPOSER à l’utilisateur la répartition des modules entre agents en UN lot : le propriétaire d’un module reçoit automatiquement ses tâches ; avec « paths », lui seul peut écrire dans ces fichiers. Validation par l’utilisateur (Décisions)',
+    '{"do":"task_split","task":"<id de la tâche parente>"} : (agent principal) quand une tâche parente contient AUSSI du travail propre (pas seulement le regroupement de ses sous-tâches) : crée la sous-tâche « <titre> — travail propre » qui reprend ses actions. Une tâche parente ne fait qu’agréger l’état de ses sous-tâches (statut et responsable automatiques) : elle n’est jamais exécutée par un agent',
     '{"do":"task","title":"...","desc":"...","assignee":"<prénom>","parent":"<id de la tâche parente, vide = 1er niveau>","modules":["<module>"],"depends_on":["<id d’une tâche à terminer avant>"],"why":"<justification>","distinct":"<facultatif : si une tâche proche est déjà ouverte, ce qui change>"} : créer une tâche (sous-tâche libre sous tes tâches ; 1er niveau selon tes droits)',
     '{"do":"task_status","id":"<id>","status":"à faire|en cours|en attente|à vérifier","note":"<compte rendu>"} : statut d’une de tes tâches (« à vérifier » = fini de ton côté ; la clôture se fait par vérification)',
     '{"do":"task_review","id":"<id>","verdict":"accepted|rejected","comment":"<ce qui manque, si rejected>"} : (agent principal / QA) vérifier une tâche « à vérifier » : accepted seulement si le travail est réellement fait',
@@ -189,6 +190,8 @@ def action_applies(p, a, name):
         return mn
     if name == "module_set":
         return mn and bool(p.get("modules"))
+    if name == "task_split":
+        return mn                                          # proposée au seul agent principal : une liste d'actions qui dépendrait des tâches de l'agent casserait le cache du prompt
     if name in ("contract_freeze", "contract_unfreeze"):
         return bool(perimeter.contract_modules(p)) and (mn or any(perimeter.contract_owner(m) == a.get("id") for m in perimeter.contract_modules(p)))
     if name in GIT_ONLY:
@@ -263,7 +266,7 @@ def git_strategy(p):
 
 def git_task_of(p, a):
     """Tâche en cours de l'agent (la plus récente), sinon None."""
-    ts = [t for t in p.get("tasks", []) if t.get("who") == a["id"] and t.get("status") == "en cours"]
+    ts = [t for t in p.get("tasks", []) if t.get("who") == a["id"] and t.get("status") == "en cours" and not t.get("agg")]
     return max(ts, key=lambda t: t.get("started", 0)) if ts else None
 
 
@@ -299,7 +302,7 @@ def git_branch(lg, p, a, tgt, notes=None):
     old = (a.get("branch") or "").strip()
     if old and old not in (lg.base, tgt, GIT_INTEGRATION) and lg.unmerged(old, tgt):
         lg.ensure_local(old, tgt)
-        ts = [t for t in p.get("tasks", []) if t.get("who") == a["id"] and t.get("status") == "en cours"]
+        ts = [t for t in p.get("tasks", []) if t.get("who") == a["id"] and t.get("status") == "en cours" and not t.get("agg")]
         if len(ts) == 1 and not any(m.get("from") == old and m.get("status") in MR_ACTIVE for m in p.get("mrs", [])):
             new = gitlocal.task_branch(a["name"], ts[0]["id"], ts[0]["title"])        # une seule tâche en cours, aucune MR ouverte : l'ancienne branche devient sa branche
             if not lg.branch_exists(new):
@@ -1034,6 +1037,8 @@ def do_act(u, pid, aid, x, depth, ctx=None):
             return contract_act(u, pid, p, a, x, kind, mn)
         if kind == "module_set":
             return module_set_act(u, pid, p, a, x, mn)
+        if kind == "task_split":
+            return task_split_act(u, pid, p, a, x, mn)
         if kind == "spec_edit":
             return spec_edit_act(u, pid, p, a, x, mn, depth, ctx)
         if kind == "propose_check":
@@ -2082,7 +2087,7 @@ def spec_task_text(p, a):
     s = p.get("spec") or ""
     if len(s) <= SPEC_INLINE:
         return ""
-    mods = {m.lower() for t in p.get("tasks", []) if t.get("who") == a["id"] and t["status"] == "en cours" for m in mod_names(p, t.get("modules"))}
+    mods = {m.lower() for t in p.get("tasks", []) if t.get("who") == a["id"] and t["status"] == "en cours" and not t.get("agg") for m in mod_names(p, t.get("modules"))}
     if not mods:
         return ""
     L, out, used = s.splitlines(), [], 0
@@ -2215,7 +2220,7 @@ def tool_act(u, pid, p, a, x, kind, ctx):
     why = str(x.get("why") or "").strip()[:300]
     if lv == rights.FREE:
         return tool_exec(u, pid, p, a, tool, b, why, "libre", ctx.get("t0", 0))
-    tid = next((t["id"] for t in p.get("tasks", []) if t.get("who") == a["id"] and t.get("status") == "en cours"), "")
+    tid = next((t["id"] for t in p.get("tasks", []) if t.get("who") == a["id"] and t.get("status") == "en cours" and not t.get("agg")), "")
     key = hashlib.sha256(("%s|%s|%s" % (a["id"], tool["id"], b["display"])).encode("utf-8")).hexdigest()[:16]
 
     def f(pp):
@@ -2338,7 +2343,7 @@ def tool_propose(u, pid, p, a, x, mn, ctx):
         return refuse("Cet outil existe déjà avec cette définition : rien à proposer.")
     if sum(1 for d in p.get("decisions", []) if d["kind"] == "toolnew" and d["status"] == "attente" and d["by"] == a["id"]) >= TOOL_PENDING_MAX:
         return refuse("Tu as déjà %d propositions d’outils en attente de l’utilisateur : attends sa réponse." % TOOL_PENDING_MAX)
-    tid = next((k["id"] for k in p.get("tasks", []) if k.get("who") == a["id"] and k.get("status") == "en cours"), "")
+    tid = next((k["id"] for k in p.get("tasks", []) if k.get("who") == a["id"] and k.get("status") == "en cours" and not k.get("agg")), "")
     pay = {"name": "outil " + t["name"], "tool": t, "id": cur["id"] if cur else "", "prev": tools.validate_def(cur)["preview"] if cur else "", "explain": explain, "reason": str(x.get("reason") or "").strip()[:300],
            "why": str(x.get("reason") or "").strip()[:300], "preview": v["preview"], "risk": v["risk"], "grant_role": a.get("role") or "", "grant_role_name": role(p, a)["name"], "task": tid}
 
@@ -2637,7 +2642,7 @@ def work_context(u, pid, p, a, mn):
             L.append("Espace git indisponible : %s" % e.msg)
     elif local_agent(p, a):
         L.append(lock_report(p))
-    cur = [t for t in mine if t["status"] == "en cours"]
+    cur = [t for t in mine if t["status"] == "en cours" and not t.get("agg")]
     if cur:                                                   # skills proches de la tâche en cours (correspondance nette seulement)
         try:
             sug = skills.suggest(u, " ".join([cur[0].get("title", ""), cur[0].get("desc", ""), " ".join(modNames_of(p, cur[0]))]), viewer=skills_viewer(pid, a))
@@ -2772,7 +2777,7 @@ def finish_act(u, pid, p, a, x, mn, depth, ctx):
     """`finish` : conclusion explicite du tour de la tâche en cours de l'agent (sans identifiant à fournir).
     done → submit_task ; blocked → ask_user liée à la tâche (elle passe « en attente » jusqu'à la réponse)."""
     refuse = lambda m: (m, m)
-    mine = [t for t in p.get("tasks", []) if t.get("who") == a["id"] and t["status"] == "en cours" and not t.get("system")]
+    mine = [t for t in p.get("tasks", []) if t.get("who") == a["id"] and t["status"] == "en cours" and not t.get("system") and not t.get("agg")]
     t = by_id(mine, x.get("id")) if x.get("id") else (mine[0] if len(mine) == 1 else None)
     if not t:
         return refuse("finish refusé : %s." % ("précise l'id de la tâche (plusieurs sont en cours)" if len(mine) > 1 else "aucune tâche en cours ne t'est confiée"))
@@ -2785,6 +2790,38 @@ def finish_act(u, pid, p, a, x, mn, depth, ctx):
         opts = [str(o) for o in (x.get("options") or [])][:4] if isinstance(x.get("options"), list) else []
         return do_act(u, pid, a["id"], {"do": "ask_user", "question": summ, "options": opts, "task": t["id"], "recommendation": str(x.get("recommendation", ""))}, depth, ctx)
     return refuse("finish refusé : « status » vaut done (travail fait) ou blocked (question à l'utilisateur).")
+
+
+def task_split_act(u, pid, p, a, x, mn):
+    """`task_split` : reporte le travail propre d'une tâche (sa description) dans une sous-tâche « <titre> — travail propre » ; la tâche devient une tâche d'agrégation.
+    Proposée dans le prompt au seul agent principal ; le responsable de la tâche reste autorisé à l'appeler (droit vérifié ici)."""
+    refuse = lambda m: (m, m)
+    t = by_id(p["tasks"], x.get("task") or x.get("id"))
+    if not t or t.get("system"):
+        return refuse("task_split refusé : tâche inconnue ou tâche système.")
+    if not mn and not rights.owns(p, a, t):
+        return refuse("task_split refusé : seul l'agent principal ou le responsable de la tâche peut la découper.")
+    if t["status"] == "terminée" or t.get("running"):
+        return refuse("task_split refusé : la tâche « %s » est %s." % (t["title"], "terminée" if t["status"] == "terminée" else "en cours d'exécution par son agent : termine-la, ou crée la suite avec task"))
+    title = "%s — travail propre" % t["title"]
+    if any(k.get("parent") == t["id"] and rights.norm(k["title"]) == rights.norm(title) for k in p["tasks"]):
+        return refuse("task_split refusé : la sous-tâche « %s » existe déjà." % title)
+    if depth_of(p, t) >= rights.MAX_TASK_DEPTH:
+        return refuse("Profondeur maximale des sous-tâches atteinte (%d niveaux)." % rights.MAX_TASK_DEPTH)
+
+    def f(pp):
+        tt = by_id(pp["tasks"], t["id"])
+        who = "" if tt.get("agg_who") else (tt.get("who") or "")                   # un responsable déduit ne se transmet pas : l'affectation automatique choisit
+        c = rights.create_task(pp, title, tt.get("desc", ""), parent=tt["id"], who=who, modules=tt.get("modules", []), by=a["name"], why="Travail propre de la tâche parente « %s »" % tt["title"])
+        mark_agg(pp)
+        return c["title"]
+    r = mp(u, pid, f)
+    spawn(tick, u, pid)
+    return "Sous-tâche créée : %s (la tâche « %s » n'agrège plus que l'état de ses sous-tâches)." % (r, t["title"]), None
+
+
+def depth_of(p, t):
+    return rights.depth(p, t)
 
 
 def module_set_act(u, pid, p, a, x, mn):
@@ -2950,7 +2987,7 @@ def stop_agent(u, pid, aid, cancel=False, by="Vous", reason=""):
         ag = by_id(pp["agents"], aid)
         live = (ag.get("work") or 0) > 0
         for t in pp["tasks"]:
-            if t.get("who") == aid and (t.get("running") or t["status"] == "en cours"):
+            if t.get("who") == aid and not t.get("agg") and (t.get("running") or t["status"] == "en cours"):
                 t["status"], t["touched"] = "en attente", time.time()
                 t["stopped"] = {"by": by, "reason": reason, "cancel": bool(cancel), "d": now()}
                 for k in ("retry_at", "fail"):
@@ -3161,7 +3198,7 @@ def focus_text(p, a):
     borné (30 messages) et peut perdre le message de départ de la tâche : ce rappel, reconstruit à chaque tour depuis l'état, ne dépend pas de lui."""
     L = []
     for t in p.get("tasks", []):
-        if t.get("who") != a["id"] or t.get("system") or not (t["status"] == "en cours" or (t.get("interrupted") and t["status"] == "en attente")):
+        if t.get("who") != a["id"] or t.get("system") or t.get("agg") or not (t["status"] == "en cours" or (t.get("interrupted") and t["status"] == "en attente")):
             continue
         s = "- %s : « %s » (statut %s)\n  Consigne d’origine : %s" % (t["id"], t["title"], t["status"], _task_tail(t))
         if t.get("modules"):
@@ -3179,7 +3216,7 @@ def mark_interrupted(u, pid, aid, frm):
     pour qu'elle soit rappelée à l'agent (focus_text, boucle de run_task) et reprise automatiquement si plus rien ne la fait avancer."""
     def f(pp):
         for t in pp.get("tasks", []):
-            if t.get("who") == aid and t["status"] == "en cours" and not t.get("system"):
+            if t.get("who") == aid and t["status"] == "en cours" and not t.get("system") and not t.get("agg"):
                 t["interrupted"] = {"by": frm, "d": now(), "ts": time.time()}
     mp(u, pid, f)
 
@@ -3543,7 +3580,7 @@ def review_task(u, pid, tid):
 
     def claim(pp):
         t = by_id(pp["tasks"], tid)
-        if not t or t["status"] != "à vérifier" or t.get("reviewing"):
+        if not t or t["status"] != "à vérifier" or t.get("reviewing") or t.get("agg"):
             return False
         t["reviewing"] = True
         return True
@@ -3929,7 +3966,7 @@ def pick_assignee(p, t):
     par = by_id(p["tasks"], t.get("parent"))
     while par:
         a = by_id(p["agents"], par.get("who"))
-        if ok(a):
+        if ok(a) and not par.get("agg_who"):
             return a, "responsable de la tâche parente « %s »" % par["title"]
         par = by_id(p["tasks"], par.get("parent"))
     a = by_id(p["agents"], p.get("default_assignee"))
@@ -3938,10 +3975,84 @@ def pick_assignee(p, t):
     return None, ""
 
 
+def agg_stale(p):
+    """Le marquage `agg` (la tâche a des sous-tâches) est-il à rafraîchir ?"""
+    parents = {t.get("parent") for t in p.get("tasks", []) if t.get("parent")}
+    return any(bool(t.get("agg")) != (t["id"] in parents) for t in p.get("tasks", []))
+
+
+def mark_agg(pp):
+    """Une tâche qui a des sous-tâches est une tâche d'AGRÉGATION (`agg`) : aucun agent ne l'exécute ; son statut et son responsable se déduisent de ses sous-tâches."""
+    parents = {t.get("parent") for t in pp["tasks"] if t.get("parent")}
+    for t in pp["tasks"]:
+        if (t["id"] in parents) and not t.get("agg"):
+            t["agg"] = True
+        elif t["id"] not in parents and t.get("agg"):
+            t.pop("agg", None)
+            t.pop("agg_who", None)
+
+
+def parent_assignee(pp, t, kids):
+    """(agent, raison) responsable d'une tâche parente, choisi par le code : propriétaire de son module si elle n'en touche qu'un seul ; sinon l'agent auquel toutes ses
+    sous-tâches sont affectées ; sinon (sous-tâches réparties entre plusieurs agents) le chef de projet. (None, "") tant qu'une sous-tâche n'a pas d'agent."""
+    ok = lambda a: bool(a) and a.get("mode") != "manual"
+    mods = t.get("modules") or []
+    if len(mods) == 1:
+        m = by_id(pp.get("modules", []), mods[0])
+        a = by_id(pp["agents"], (m or {}).get("owner"))
+        if ok(a):
+            return a, "propriétaire du module « %s »" % m["name"]
+    whos = {k.get("who") or "" for k in kids}
+    if "" in whos:
+        return None, ""
+    if len(whos) == 1:
+        a = by_id(pp["agents"], next(iter(whos)))
+        return (a, "toutes ses sous-tâches sont affectées à %s" % a["name"]) if ok(a) else (None, "")
+    a = by_id(pp["agents"], pp.get("mainId"))
+    return (a, "sous-tâches réparties entre plusieurs agents : chef de projet") if ok(a) else (None, "")
+
+
+def rollup_status(sts):
+    """Statut d'une tâche parente d'après ceux de ses sous-tâches : toutes terminées → terminée ; toutes terminées ou à vérifier → à vérifier ;
+    au moins une entamée (en cours, en attente, à vérifier, terminée) → en cours ; sinon à faire."""
+    if sts and all(s == "terminée" for s in sts):
+        return "terminée"
+    if sts and all(s in ("terminée", "à vérifier") for s in sts):
+        return "à vérifier"
+    if any(s != "à faire" for s in sts):
+        return "en cours"
+    return "à faire"
+
+
+def auto_parents(pp):
+    """Responsable et statut automatiques des tâches parentes, des plus profondes aux plus hautes (aucun appel IA). Un responsable désigné à la main est conservé ;
+    seul un responsable déduit (`agg_who`) est recalculé quand les sous-tâches changent. Une tâche parente en cours d'exécution par son agent est laissée telle quelle."""
+    out, kids_of = [], {}
+    for t in pp["tasks"]:
+        if t.get("parent"):
+            kids_of.setdefault(t["parent"], []).append(t)
+    for t in sorted((t for t in pp["tasks"] if t["id"] in kids_of), key=lambda t: -rights.depth(pp, t)):
+        kids = kids_of[t["id"]]
+        if not t.get("who") or t.get("agg_who"):
+            a, why = parent_assignee(pp, t, kids)
+            if a and a["id"] != t.get("who"):
+                t["who"], t["agg_who"] = a["id"], True
+                out.append("Tâche parente « %s » : responsable automatique %s (%s)." % (t["title"], a["name"], why))
+        if not t.get("running"):
+            new = rollup_status([k["status"] for k in kids])
+            if new != t["status"]:
+                t["status"], t["touched"] = new, time.time()
+                out.append("Tâche parente « %s » : statut automatique « %s » (d'après ses sous-tâches)." % (t["title"], new))
+    return out
+
+
 def auto_work(u, pid):
     """Affectation automatique (`auto_assign` = on) : crée la tâche de correction de chaque bug resté sans tâche, puis affecte les tâches « à faire » sans agent
     (feuilles seulement). Le lancement est fait ensuite par `dispatch`. Aucun appel IA : remplace les workflows d'affectation."""
-    if snap(u, pid).get("auto_assign") != "on":
+    p0 = snap(u, pid)
+    if agg_stale(p0):                                       # marquage des tâches parentes (toujours, même sans affectation automatique : elles ne sont jamais exécutées)
+        mp(u, pid, mark_agg)
+    if p0.get("auto_assign") != "on":
         return
     t0 = time.time()
 
@@ -3972,7 +4083,7 @@ def auto_work(u, pid):
             elif not t.get("auto_noassign"):
                 t["auto_noassign"] = True
                 out.append("Tâche « %s » sans agent : aucun propriétaire de module ni agent par défaut (réglage « Affectation automatique ») ; l'agent principal ou vous devez l'affecter." % t["title"])
-        return out
+        return out + auto_parents(pp)
     for m in mp(u, pid, f):
         log(u, pid, "Système", "Vous", m)
 
@@ -3984,7 +4095,7 @@ def dispatch(u, pid, p, t0, force=False):
     bud = num(p.get("budget"))
     if bud and (p.get("usage") or {}).get("cost", 0) >= bud:
         return 0
-    busy = {t["who"] for t in p["tasks"] if t["status"] == "en cours" and t.get("who")} | {a["id"] for a in p["agents"] if a.get("work")}
+    busy = {t["who"] for t in p["tasks"] if t["status"] == "en cours" and t.get("who") and not t.get("agg")} | {a["id"] for a in p["agents"] if a.get("work")}
     parents = {t.get("parent") for t in p["tasks"] if t.get("parent")}
     launched = []
     for t in p["tasks"]:
@@ -4057,7 +4168,7 @@ def _tick(u, pid):
     for t in p["tasks"]:
         if t.get("retry_at"):
             schedule(u, pid, t["id"], max(0, t["retry_at"] - t0))
-        if t["status"] == "à vérifier" and not t.get("reviewing"):
+        if t["status"] == "à vérifier" and not t.get("reviewing") and not t.get("agg"):      # une tâche parente prend ce statut seule : rien à vérifier, aucun appel IA
             spawn(review_task, u, pid, t["id"])
     if any(c["status"] in OPEN_CONFLICT for c in p.get("conflicts", [])):
         reconcile_conflicts(u, pid)                        # un conflit levé entre-temps ne doit pas bloquer les agents
@@ -4074,7 +4185,7 @@ def _tick(u, pid):
             continue
         if t["status"] == "à faire" and t.get("fail"):
             kind, cause = t["fail"]["kind"], "erreur : " + t["fail"]["msg"][:200]
-        elif t["status"] == "en cours" and t.get("started") and t0 - t.get("touched", t0) > STALL_SECONDS:
+        elif t["status"] == "en cours" and t.get("started") and not t.get("agg") and t0 - t.get("touched", t0) > STALL_SECONDS:
             kind, cause = "stall", "aucune activité depuis %d min" % ((t0 - t["touched"]) // 60)
         else:
             continue
@@ -4354,7 +4465,7 @@ def agent_reset(u, pid, aid, history=True, notes=False, branch=False, onboard_af
         if notes:
             ag["notes"] = ""
         for t in pp["tasks"]:
-            if t.get("who") == aid and (t.get("running") or t["status"] == "en cours"):
+            if t.get("who") == aid and not t.get("agg") and (t.get("running") or t["status"] == "en cours"):
                 t.update(running=False, status="à faire", touched=time.time())
                 for k in ("retry_at", "fail", "blocked", "waiting", "retries"):
                     t.pop(k, None)

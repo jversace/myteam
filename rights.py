@@ -159,6 +159,9 @@ def create_task(pp, title, desc="", parent="", who="", modules=(), by="", why=""
     if system:
         t["system"] = True
     pp["tasks"].append(t)
+    par = by_id(pp["tasks"], parent) if parent else None
+    if par:
+        par["agg"] = True                                  # a désormais des sous-tâches : tâche d'agrégation, jamais exécutée par un agent
     return t
 
 
