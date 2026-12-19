@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.12.0** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.13.0** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -173,7 +173,9 @@ Quand une nouvelle décision remplace une ancienne sur le même sujet, l'ancienn
 
 **Cache copié dans les nouveaux espaces de travail** (onglet Git). Liste de dossiers non versionnés (un par ligne, ex. `.godot`) copiés depuis l'espace d'intégration dans chaque *nouvel* espace d'agent, pour éviter un réimport complet. Un dossier déjà présent n'est jamais écrasé.
 
-**Affectation automatique** (onglet Git > *Affectation automatique*). Quand elle est active, l'application, sans IA : crée la sous-tâche de correction de chaque bug resté sans tâche au bout de 90 secondes, puis affecte chaque tâche « à faire » sans agent : au **propriétaire de l'un de ses modules**, sinon au **responsable de sa tâche parente**, sinon à l'**agent par défaut** (à choisir). Les tâches prêtes démarrent ensuite seules (suivi automatique actif). Sans propriétaire ni agent par défaut, la tâche reste à affecter par l'agent principal ou par vous (une alerte est écrite dans l'historique). À associer au droit *libre* de l'agent principal pour la création de tâches de premier niveau.
+**Tâches parentes (tâches qui ont des sous-tâches).** Elles ne sont jamais exécutées ni vérifiées par un agent : ce sont des regroupements. Avec *Affectation et statuts automatiques* active, l'application (sans IA) leur donne un **responsable** : le propriétaire du module si elles n'en touchent qu'un, sinon l'agent auquel toutes les sous-tâches sont affectées, sinon (sous-tâches réparties entre plusieurs agents) le chef de projet ; un responsable choisi à la main est conservé. Leur **statut** suit les sous-tâches : *en cours* dès que l'une est entamée, *à vérifier* ou *terminée* quand toutes le sont ; une sous-tâche ajoutée ou rouverte rouvre la tâche parente. « En cours » signifie seulement que la tâche peut être interrogée globalement. Si une tâche parente contient aussi du travail propre, l'agent principal la découpe avec `task_split` (demandez-le-lui) : une sous-tâche « … — travail propre » reprend ses actions.
+
+**Affectation automatique** (onglet Git > *Affectation et statuts automatiques*). Quand elle est active, l'application, sans IA : crée la sous-tâche de correction de chaque bug resté sans tâche au bout de 90 secondes, puis affecte chaque tâche « à faire » sans agent : au **propriétaire de l'un de ses modules**, sinon au **responsable de sa tâche parente**, sinon à l'**agent par défaut** (à choisir). Les tâches prêtes démarrent ensuite seules (suivi automatique actif). Sans propriétaire ni agent par défaut, la tâche reste à affecter par l'agent principal ou par vous (une alerte est écrite dans l'historique). À associer au droit *libre* de l'agent principal pour la création de tâches de premier niveau.
 
 **Doublons.** Un module qui existe déjà est refusé dès la proposition ; une tâche très proche d'une tâche ouverte des mêmes modules est refusée (l'agent peut insister avec `distinct` en expliquant ce qui change). Si vous acceptez une proposition devenue un doublon, la décision se ferme.
 

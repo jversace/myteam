@@ -3156,7 +3156,7 @@ class P11Automatismes(unittest.TestCase):
         self.task("t4", "Parent sans agent")
         self.task("t5", "Enfant d'un parent sans agent", parent="t4")
         engine.auto_work("u", "p1")
-        self.assertEqual([self.who(i) for i in ("t1", "t2", "t3", "t4", "t5")], ["a2", "a2", "a1", "", "a1"])   # un parent n'est pas affecté : ses feuilles le sont
+        self.assertEqual([self.who(i) for i in ("t1", "t2", "t3", "t4", "t5")], ["a2", "a2", "a1", "a1", "a1"])   # les feuilles sont affectées ; le parent t4 prend l'agent de son unique sous-tâche (1.13.0)
         log = " ".join(x["text"] for x in proj()["log"])
         self.assertIn("propriétaire du module « Socle »", log)
         self.assertIn("responsable de la tâche parente", log)
@@ -3381,6 +3381,205 @@ class P12Repartition(unittest.TestCase):
             os.makedirs(other)
             self.assertEqual(lg.seed(other), [])                                                       # rien configuré : rien copié
             self.assertFalse(os.path.exists(os.path.join(other, ".godot")))
+
+
+class P13Parentes(unittest.TestCase):
+    """V1.13.0 — tâches parentes : responsable et statut automatiques (sans IA), jamais exécutées, task_split."""
+    def setUp(self):
+        reset()
+        st = make_state()
+        pr = st["projects"][0]
+        pr["auto_assign"] = "on"
+        pr["agents"].append({"id": "a3", "name": "Carl", "service": "s1", "role": "r2", "branch": "agent/carl", "canBug": False, "talk": [], "history": [], "notes": ""})
+        pr["modules"] = [{"id": "m1", "name": "Socle", "desc": "", "owner": "a2"}, {"id": "m2", "name": "Rendu", "desc": ""}, {"id": "m3", "name": "UI", "desc": ""}]
+        pr["tasks"] = []
+        store.wj(store.state_path("u"), st)
+        self.spawned = []
+        self.sp = mock.patch.object(engine, "spawn", lambda fn, *a, **k: self.spawned.append(fn.__name__))
+        self.sp.start()
+
+    def tearDown(self):
+        self.sp.stop()
+
+    def edit(self, fn):
+        st = store.load("u")
+        fn(st["projects"][0])
+        store.wj(store.state_path("u"), st)
+
+    def task(self, tid, title, **kw):
+        t = {"id": tid, "parent": "", "title": title, "desc": "", "who": "", "status": "à faire", "modules": [], "by": ""}
+        t.update(kw)
+        self.edit(lambda p: p.append if False else p["tasks"].append(t))
+
+    def get(self, tid):
+        return next(t for t in proj()["tasks"] if t["id"] == tid)
+
+    def work(self):
+        engine.auto_work("u", "p1")
+
+    def test_regle_1_un_seul_module_avec_proprietaire(self):
+        self.task("p", "Parent", modules=["m1"])
+        self.task("c1", "Enfant 1", parent="p", who="a3")
+        self.task("c2", "Enfant 2", parent="p", who="a1")                 # sous-tâches à des agents distincts : le propriétaire du module l'emporte
+        self.work()
+        self.assertEqual((self.get("p")["who"], self.get("p").get("agg_who")), ("a2", True))
+        self.assertTrue(any("propriétaire du module « Socle »" in x["text"] for x in proj()["log"]))
+
+    def test_regle_2_toutes_les_sous_taches_au_meme_agent(self):
+        self.task("p", "Parent", modules=["m2"])                          # module sans propriétaire
+        self.task("c1", "Enfant 1", parent="p", who="a3")
+        self.task("c2", "Enfant 2", parent="p", who="a3")
+        self.work()
+        self.assertEqual(self.get("p")["who"], "a3")
+        self.assertTrue(any("toutes ses sous-tâches sont affectées à Carl" in x["text"] for x in proj()["log"]))
+
+    def test_regle_3_sous_taches_reparties_chef_de_projet(self):
+        self.task("p", "Parent")                                          # aucun module
+        self.task("c1", "Enfant 1", parent="p", who="a3")
+        self.task("c2", "Enfant 2", parent="p", who="a2")
+        self.work()
+        self.assertEqual(self.get("p")["who"], "a1")                      # a1 = agent principal
+        self.task("q", "Parent 2", modules=["m1", "m2"])                  # plusieurs modules : pas de règle 1
+        self.task("d1", "x", parent="q", who="a3")
+        self.task("d2", "y", parent="q", who="a2")
+        self.work()
+        self.assertEqual(self.get("q")["who"], "a1")
+
+    def test_attend_qu_une_sous_tache_ait_un_agent_et_recalcule_si_deduit(self):
+        self.task("p", "Parent")
+        self.task("c1", "Enfant 1", parent="p", who="a3")
+        self.task("c2", "Enfant 2", parent="p", status="terminée")        # pas d'agent : on attend (la feuille terminée n'est pas affectée)
+        self.work()
+        self.assertEqual(self.get("p")["who"], "")
+        self.edit(lambda p: p["tasks"][2].update(who="a3"))
+        self.work()
+        self.assertEqual(self.get("p")["who"], "a3")
+        self.edit(lambda p: p["tasks"][2].update(who="a2"))                # les sous-tâches se répartissent : le responsable déduit suit
+        self.work()
+        self.assertEqual(self.get("p")["who"], "a1")
+
+    def test_responsable_choisi_a_la_main_est_conserve(self):
+        self.task("p", "Parent", who="a2")
+        self.task("c1", "Enfant 1", parent="p", who="a3")
+        self.work()
+        self.assertEqual((self.get("p")["who"], self.get("p").get("agg_who")), ("a2", None))
+
+    def test_statut_deduit_des_sous_taches(self):
+        self.task("p", "Parent")
+        self.task("c1", "Enfant 1", parent="p", who="a2")
+        self.task("c2", "Enfant 2", parent="p", who="a2")
+
+        def st(a, b):
+            self.edit(lambda p: (p["tasks"][1].update(status=a), p["tasks"][2].update(status=b)))
+            self.work()
+            return self.get("p")["status"]
+        self.assertEqual(st("à faire", "à faire"), "à faire")
+        self.assertEqual(st("en cours", "à faire"), "en cours")
+        self.assertEqual(st("terminée", "à faire"), "en cours")           # travail entamé : la tâche parente l'est aussi
+        self.assertEqual(st("à vérifier", "en cours"), "en cours")
+        self.assertEqual(st("à vérifier", "terminée"), "à vérifier")
+        self.assertEqual(st("à vérifier", "à vérifier"), "à vérifier")
+        self.assertEqual(st("terminée", "terminée"), "terminée")
+        self.assertEqual(st("en attente", "terminée"), "en cours")
+        self.assertEqual(st("terminée", "à faire"), "en cours")            # une sous-tâche ajoutée ou rouverte rouvre la tâche parente
+
+    def test_statuts_en_cascade_et_marquage(self):
+        self.task("g", "Grand-parent")
+        self.task("p", "Parent", parent="g")
+        self.task("c", "Enfant", parent="p", who="a2", status="terminée")
+        self.work()
+        self.assertEqual((self.get("p")["status"], self.get("g")["status"]), ("terminée", "terminée"))   # un seul passage, de bas en haut
+        self.assertTrue(self.get("g")["agg"] and self.get("p")["agg"] and not self.get("c").get("agg"))
+
+    def test_marquage_des_parents_existants_meme_sans_affectation_automatique(self):
+        self.task("p", "Ancien parent")
+        self.task("c", "Enfant", parent="p", who="a2")
+        self.edit(lambda p: p.update(auto_assign="off"))
+        self.assertTrue(engine.agg_stale(proj()))
+        self.work()
+        self.assertTrue(self.get("p")["agg"])
+        self.assertFalse(engine.agg_stale(proj()))
+        self.assertEqual(self.get("p")["status"], "à faire")                # sans le réglage : aucun statut ni responsable automatique
+        self.edit(lambda p: p["tasks"].pop(1))
+        self.work()
+        self.assertNotIn("agg", self.get("p"))
+
+    def test_tache_parente_jamais_lancee_ni_comptee_comme_occupation_ni_verifiee(self):
+        self.task("p", "Parent", who="a2", status="en cours", agg=True)
+        self.task("c1", "Enfant en cours ailleurs", parent="p", who="a3", status="en cours")
+        self.task("f", "Feuille de Bob", who="a2")
+        self.edit(lambda p: p.update(autopilot="on"))
+        p = proj()
+        def run_task(*a, **k):
+            pass
+        with mock.patch.object(engine, "run_task", run_task):
+            n = engine.dispatch("u", "p1", p, time.time())
+        self.assertEqual(n, 1)                                             # Bob n'est pas « occupé » par la tâche parente
+        self.assertIn("run_task", self.spawned)
+        self.edit(lambda p: p["tasks"][0].update(status="à vérifier"))
+        with mock.patch.object(engine, "ask", lambda *a, **k: self.fail("aucune vérification IA d'une tâche parente")), mock.patch.object(engine, "call_ai", lambda *a: self.fail("aucun appel IA")):
+            engine.review_task("u", "p1", "p")
+        self.assertFalse(self.get("p").get("reviewing"))
+
+    def test_une_sous_tache_n_herite_pas_du_responsable_deduit(self):
+        self.task("p", "Parent", who="a1", agg=True, agg_who=True)          # chef de projet par déduction
+        self.task("c", "Nouvelle sous-tâche", parent="p")
+        self.edit(lambda p: p.update(default_assignee="a3"))
+        self.work()
+        self.assertEqual(self.get("c")["who"], "a3")                       # agent par défaut, pas le chef de projet
+
+    def test_finish_ignore_la_tache_parente_en_cours(self):
+        self.task("p", "Parent", who="a2", status="en cours", agg=True)
+        self.task("c", "Sa feuille", parent="p", who="a2", status="en cours", started=time.time())
+        n, back = engine.do_act("u", "p1", "a2", {"do": "finish", "status": "blocked", "summary": "Quel format ?"}, 0)
+        self.assertNotIn("plusieurs", (n or "") + (back or ""))
+        self.assertEqual(self.get("c")["status"], "en attente")             # la bonne tâche est visée, sans identifiant
+
+    # -- task_split
+    def act(self, aid, **x):
+        n, back = engine.do_act("u", "p1", aid, x, 0)
+        return n or "", back or ""
+
+    def test_task_split_reporte_le_travail_propre_dans_une_sous_tache(self):
+        self.task("p", "Socle temps", desc="Écrire l'horloge et ses tests.", who="a2", modules=["m1"])
+        n, back = self.act("a1", do="task_split", task="p")
+        self.assertIn("Socle temps — travail propre", n + back)
+        c = next(t for t in proj()["tasks"] if t["title"] == "Socle temps — travail propre")
+        self.assertEqual((c["parent"], c["desc"], c["who"], c["modules"], c["status"]), ("p", "Écrire l'horloge et ses tests.", "a2", ["m1"], "à faire"))
+        self.assertTrue(self.get("p")["agg"])
+        self.assertIn("tick", self.spawned)
+        self.assertIn("existe déjà", self.act("a1", do="task_split", task="p")[1])
+
+    def test_task_split_droits_et_refus(self):
+        self.task("p", "T", who="a2")
+        self.task("q", "U", who="a3", status="en cours", running=True)
+        self.task("r", "V", status="terminée")
+        self.assertIn("seul l'agent principal ou le responsable", self.act("a3", do="task_split", task="p")[1])
+        self.assertIn("en cours d'exécution", self.act("a1", do="task_split", task="q")[1])
+        self.assertIn("terminée", self.act("a1", do="task_split", task="r")[1])
+        self.assertIn("inconnue", self.act("a1", do="task_split", task="zzz")[1])
+        n, back = self.act("a2", do="task_split", task="p")                  # le responsable peut découper sa tâche
+        self.assertIn("travail propre", n + back)
+
+    def test_task_split_affecte_pas_un_responsable_deduit(self):
+        self.task("p", "T", who="a1", agg_who=True, agg=True)
+        self.task("c", "Autre enfant", parent="p", who="a2")
+        self.act("a1", do="task_split", task="p")
+        c = next(t for t in proj()["tasks"] if t["title"].endswith("travail propre"))
+        self.assertEqual(c["who"], "")
+
+    def test_creation_d_une_sous_tache_marque_le_parent(self):
+        pp = {"tasks": [{"id": "p", "parent": "", "title": "P", "status": "à faire", "who": "", "modules": []}], "modules": []}
+        rights.create_task(pp, "Enfant", parent="p", by="x")
+        self.assertTrue(pp["tasks"][0]["agg"])
+
+    def test_action_proposee_au_principal_et_aux_responsables(self):
+        self.task("p", "T", who="a2")
+        p = proj()
+        self.assertTrue(engine.action_applies(p, p["agents"][0], "task_split"))                  # proposée au seul agent principal (prompt stable, cache)
+        self.assertFalse(engine.action_applies(p, p["agents"][1], "task_split"))
+        self.assertFalse(engine.action_applies(p, p["agents"][2], "task_split"))
+        self.assertIn("task_split", [engine._aname(l) for l in engine.ACTION_LINES])
 
 
 if __name__ == "__main__":
