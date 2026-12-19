@@ -3281,5 +3281,107 @@ class P11Automatismes(unittest.TestCase):
         self.assertAlmostEqual(proj()["usage"]["cost"], 0.4 + 0.2 + 0.08, places=6)              # défaut : 10 % du tarif d'entrée
 
 
+class P12Repartition(unittest.TestCase):
+    """V1.12.0 — répartition des modules proposée par l'agent principal, copie des dossiers de cache dans les nouveaux espaces de travail."""
+    def setUp(self):
+        reset()
+        st = make_state()
+        pr = st["projects"][0]
+        pr["modules"] = [{"id": "m1", "name": "Socle", "desc": "", "owner": ""}, {"id": "m2", "name": "Rendu", "desc": "", "owner": "a1"}, {"id": "m3", "name": "UI", "desc": ""}]
+        store.wj(store.state_path("u"), st)
+        self.spawned = []
+        self.sp = mock.patch.object(engine, "spawn", lambda fn, *a, **k: self.spawned.append(fn.__name__))
+        self.sp.start()
+
+    def tearDown(self):
+        self.sp.stop()
+
+    def act(self, aid, **x):
+        n, back = engine.do_act("u", "p1", aid, x, 0)
+        return n or "", back or ""
+
+    def modset(self):
+        return [d for d in proj().get("decisions", []) if d["kind"] == "modset"]
+
+    def test_proposition_en_un_lot_puis_acceptation(self):
+        n, back = self.act("a1", do="module_set", why="selon les rôles", items=[{"module": "Socle", "owner": "Bob"}, {"module": "rendu", "owner": "aucun", "paths": "scripts/rendu/**"},
+                                                                                {"module": "UI", "owner": "Bob"}])
+        self.assertIn("répartition de 3 module(s)", n + back)
+        d = self.modset()
+        self.assertEqual((len(d), d[0]["status"], d[0]["payload"]["title"]), (1, "attente", "Répartition des modules (3)"))
+        self.assertEqual([m.get("owner") for m in proj()["modules"]], ["", "a1", None])          # rien n'est appliqué avant la validation
+        engine.decide("u", "p1", d[0]["id"], "accept")
+        p = proj()
+        self.assertEqual([m.get("owner") for m in p["modules"]], ["a2", "", "a2"])
+        self.assertEqual(p["modules"][1]["paths"], "scripts/rendu/**")
+        self.assertNotIn("paths", p["modules"][0])                                                   # « paths » absent : inchangé
+        self.assertEqual(self.modset()[0]["status"], "acceptée")
+        self.assertTrue(any("Répartition des modules acceptée" in x["text"] and "Socle → Bob" in x["text"] for x in p["log"]))
+        self.assertIn("tick", self.spawned)
+
+    def test_refus_ne_change_rien(self):
+        self.act("a1", do="module_set", items=[{"module": "Socle", "owner": "Bob"}])
+        with mock.patch.object(engine, "ask", lambda *a, **k: None):
+            engine.decide("u", "p1", self.modset()[0]["id"], "refuse", note="non")
+        self.assertEqual(proj()["modules"][0].get("owner"), "")
+        self.assertEqual(self.modset()[0]["status"], "refusée")
+
+    def test_reserve_a_l_agent_principal_et_erreurs_factuelles(self):
+        self.assertIn("réservée à l'agent principal", self.act("a2", do="module_set", items=[{"module": "Socle", "owner": "Bob"}])[1])
+        n, back = self.act("a1", do="module_set", items=[{"module": "Inconnu", "owner": "Bob"}, {"module": "Socle", "owner": "Zoé"}])
+        self.assertIn("module inconnu", back)
+        self.assertIn("agent inconnu « Zoé »", back)
+        self.assertIn("Socle, Rendu, UI", back)
+        self.assertIn("Alice, Bob", back)
+        self.assertIn("items", self.act("a1", do="module_set")[1])
+        self.assertEqual(self.modset(), [])
+
+    def test_rien_a_changer_et_doublon_en_attente(self):
+        n, back = self.act("a1", do="module_set", items=[{"module": "Rendu", "owner": "Alice"}])
+        self.assertIn("Rien à changer", back)
+        self.assertEqual(self.modset(), [])
+        self.act("a1", do="module_set", items=[{"module": "Socle", "owner": "Bob"}])
+        n, back = self.act("a1", do="module_set", items=[{"module": "Socle", "owner": "Bob"}])
+        self.assertIn("déjà en attente", n + back)
+        self.assertEqual(len(self.modset()), 1)
+
+    def test_action_proposee_seulement_a_l_agent_principal(self):
+        p = proj()
+        self.assertTrue(engine.action_applies(p, p["agents"][0], "module_set"))
+        self.assertFalse(engine.action_applies(p, p["agents"][1], "module_set"))
+        self.assertIn("module_set", [engine._aname(l) for l in engine.ACTION_LINES])
+
+    # -- cache copié dans les nouveaux espaces de travail
+    def test_dossiers_de_cache_surs(self):
+        import gitlocal
+        self.assertEqual(gitlocal.parse_seed_dirs(".godot\n/etc\n../x\n.git\n.myteam/w\nbuild/cache, .godot\n# c"), [".godot", "build/cache"])
+        self.assertEqual(gitlocal.parse_seed_dirs(""), [])
+        self.assertEqual(len(gitlocal.parse_seed_dirs("\n".join("d%d" % i for i in range(9)))), 5)
+
+    def test_copie_du_cache_depuis_l_integration_puis_la_racine(self):
+        import gitlocal
+        with tempfile.TemporaryDirectory() as root:
+            lg = gitlocal.LocalGit(root)
+            lg.seed_dirs = [".godot", "cache2"]
+            wt = os.path.join(lg.wt_dir, "_integration")
+            os.makedirs(os.path.join(wt, ".godot", "imported"))
+            open(os.path.join(wt, ".godot", "imported", "a.scn"), "w").write("A")
+            os.makedirs(os.path.join(root, "cache2"))
+            open(os.path.join(root, "cache2", "b.bin"), "w").write("B")                               # absent de l'intégration : pris dans la racine
+            new = os.path.join(lg.wt_dir, "hugo")
+            os.makedirs(new)
+            self.assertEqual(lg.seed(new), [".godot", "cache2"])
+            self.assertEqual(open(os.path.join(new, ".godot", "imported", "a.scn")).read(), "A")
+            self.assertEqual(open(os.path.join(new, "cache2", "b.bin")).read(), "B")
+            open(os.path.join(new, ".godot", "imported", "a.scn"), "w").write("modifié")
+            self.assertEqual(lg.seed(new), [])                                                         # déjà présent : jamais écrasé
+            self.assertEqual(open(os.path.join(new, ".godot", "imported", "a.scn")).read(), "modifié")
+            lg.seed_dirs = []
+            other = os.path.join(lg.wt_dir, "jade")
+            os.makedirs(other)
+            self.assertEqual(lg.seed(other), [])                                                       # rien configuré : rien copié
+            self.assertFalse(os.path.exists(os.path.join(other, ".godot")))
+
+
 if __name__ == "__main__":
     unittest.main()

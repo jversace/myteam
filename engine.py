@@ -101,6 +101,7 @@ ACTION_LINES = [
     '{"do":"finish","status":"done|blocked","summary":"<compte rendu précis si done ; la question précise si blocked>","options":["<choix possibles, si blocked>"]} : TERMINER le tour de ta tâche en cours (sans id à fournir) : done = fait (comme submit_task : commit, merge request, statut « à vérifier ») ; blocked = tu poses ta question à l’utilisateur (comme ask_user) et la tâche attend sa réponse. Tant que tu n’appelles pas finish, tu continues : enchaîne les actions sans t’arrêter entre deux',
     '{"do":"contract_freeze","module":"<nom du module>"} : (rédacteur du contrat ou agent principal) FIGER le contrat d’interface d’un module une fois écrit et commité : version +1, les agents concernés sont prévenus et leurs tâches liées au module peuvent démarrer',
     '{"do":"contract_unfreeze","module":"<nom du module>","why":"<raison du changement>"} : (rédacteur du contrat ou agent principal) repasser un contrat figé en brouillon pour le modifier ; les agents concernés sont prévenus',
+    '{"do":"module_set","items":[{"module":"<nom du module>","owner":"<prénom, vide = aucun>","paths":"<motifs de fichiers, un par ligne ; facultatif>"}],"why":"<justification>"} : (agent principal) PROPOSER à l’utilisateur la répartition des modules entre agents en UN lot : le propriétaire d’un module reçoit automatiquement ses tâches ; avec « paths », lui seul peut écrire dans ces fichiers. Validation par l’utilisateur (Décisions)',
     '{"do":"task","title":"...","desc":"...","assignee":"<prénom>","parent":"<id de la tâche parente, vide = 1er niveau>","modules":["<module>"],"depends_on":["<id d’une tâche à terminer avant>"],"why":"<justification>","distinct":"<facultatif : si une tâche proche est déjà ouverte, ce qui change>"} : créer une tâche (sous-tâche libre sous tes tâches ; 1er niveau selon tes droits)',
     '{"do":"task_status","id":"<id>","status":"à faire|en cours|en attente|à vérifier","note":"<compte rendu>"} : statut d’une de tes tâches (« à vérifier » = fini de ton côté ; la clôture se fait par vérification)',
     '{"do":"task_review","id":"<id>","verdict":"accepted|rejected","comment":"<ce qui manque, si rejected>"} : (agent principal / QA) vérifier une tâche « à vérifier » : accepted seulement si le travail est réellement fait',
@@ -186,6 +187,8 @@ def action_applies(p, a, name):
         return mn and any(local_agent(p, x) and not git_agent(p, x) for x in p.get("agents", []))
     if name in ("stop_agent", "relaunch", "instruction", "spec", "spec_edit"):
         return mn
+    if name == "module_set":
+        return mn and bool(p.get("modules"))
     if name in ("contract_freeze", "contract_unfreeze"):
         return bool(perimeter.contract_modules(p)) and (mn or any(perimeter.contract_owner(m) == a.get("id") for m in perimeter.contract_modules(p)))
     if name in GIT_ONLY:
@@ -314,6 +317,7 @@ def git_repo(u, pid, p):
     repo = p.get("repo") or {}
     lg = gitlocal.LocalGit(str(p["localdir"]).strip(), remote=(repo.get("url") or "").strip(), token=repo.get("token") or "",
                            base=repo.get("branch") or "main", integration=GIT_INTEGRATION)
+    lg.seed_dirs = gitlocal.parse_seed_dirs(p.get("seed_dirs"))
     key = (u, pid, lg.root, lg.remote, lg.base)
     with GIT_LOCK:
         if key not in GIT_OK:
@@ -1028,6 +1032,8 @@ def do_act(u, pid, aid, x, depth, ctx=None):
             return finish_act(u, pid, p, a, x, mn, depth, ctx)
         if kind in ("contract_freeze", "contract_unfreeze"):
             return contract_act(u, pid, p, a, x, kind, mn)
+        if kind == "module_set":
+            return module_set_act(u, pid, p, a, x, mn)
         if kind == "spec_edit":
             return spec_edit_act(u, pid, p, a, x, mn, depth, ctx)
         if kind == "propose_check":
@@ -1462,6 +1468,22 @@ def decide(u, pid, did, decision, note="", fields=None, answer=""):
             run_task(u, pid, tid, note="[Décision de l’utilisateur] Réponse à ta question « %s » : %s\nReprends la tâche en tenant compte de cette décision." % (title, full))
         elif ag:
             ask(u, pid, ag["id"], "Réponse de l’utilisateur à ta question « %s » : %s" % (title, full), "Vous")
+        return
+    if decision == "accept" and d["kind"] == "modset":
+        def gm(pp):
+            out = []
+            for it in d["payload"].get("items", []):
+                m = by_id(pp["modules"], it.get("module"))
+                if not m:
+                    continue
+                m["owner"] = it["owner"] if by_id(pp["agents"], it.get("owner")) else ""
+                if it.get("paths") is not None:
+                    m["paths"] = it["paths"]
+                out.append("%s → %s" % (m["name"], it.get("owner_name") or "aucun"))
+            by_id(pp["decisions"], did).update(status="acceptée", done=now(), n_done=rights.next_seq(pp))
+            return out
+        log(u, pid, "Système", d["byName"], "Répartition des modules acceptée — %s." % "; ".join(mp(u, pid, gm)))
+        spawn(tick, u, pid)                                   # les tâches des modules dont le propriétaire vient d'être désigné peuvent être affectées aussitôt
         return
     if decision == "accept" and d["kind"] == "toolnew":    # un NOUVEL outil (ou une modification) proposé par un agent : seul l'utilisateur l'ajoute au registre
         return tool_new_apply(u, pid, d, fields or {})
@@ -2763,6 +2785,46 @@ def finish_act(u, pid, p, a, x, mn, depth, ctx):
         opts = [str(o) for o in (x.get("options") or [])][:4] if isinstance(x.get("options"), list) else []
         return do_act(u, pid, a["id"], {"do": "ask_user", "question": summ, "options": opts, "task": t["id"], "recommendation": str(x.get("recommendation", ""))}, depth, ctx)
     return refuse("finish refusé : « status » vaut done (travail fait) ou blocked (question à l'utilisateur).")
+
+
+def module_set_act(u, pid, p, a, x, mn):
+    """`module_set` : l'agent principal propose en UN lot la répartition des modules (propriétaire, fichiers) ; l'utilisateur la valide dans « Décisions »
+    (kind `modset`), rien n'est appliqué avant. Les fichiers (`paths`) n'ont d'effet qu'avec un propriétaire (voir perimeter.py)."""
+    refuse = lambda m: (m, m)
+    if not mn:
+        return refuse("module_set refusé : la répartition des modules est réservée à l'agent principal.")
+    raw = x.get("items") if isinstance(x.get("items"), list) else ([x] if x.get("module") else [])
+    if not raw:
+        return refuse("module_set refusé : indique « items » : [{\"module\":…,\"owner\":…,\"paths\":…}].")
+    items, errs = [], []
+    for it in raw[:20]:
+        if not isinstance(it, dict):
+            continue
+        ref = rights.norm(it.get("module"))
+        m = next((m for m in p.get("modules", []) if rights.norm(m["name"]) == ref or m["id"] == str(it.get("module"))), None)
+        if not m:
+            errs.append("module inconnu « %s »" % it.get("module"))
+            continue
+        ow = str(it.get("owner") or "").strip()
+        ag = None if rights.norm(ow) in ("", "aucun", "personne") else byname_in(p, ow)
+        if ow and not ag and rights.norm(ow) not in ("aucun", "personne"):
+            errs.append("agent inconnu « %s » (module %s)" % (ow, m["name"]))
+            continue
+        paths = it.get("paths")
+        new = {"module": m["id"], "name": m["name"], "owner": ag["id"] if ag else "", "owner_name": ag["name"] if ag else "", "paths": str(paths) if paths is not None else None,
+               "was": (by_id(p["agents"], m.get("owner")) or {}).get("name", "")}
+        if new["owner"] != (m.get("owner") or "") or (new["paths"] is not None and new["paths"] != (m.get("paths") or "")):
+            items.append(new)
+    if errs:
+        return refuse("module_set refusé : %s. Modules : %s. Agents : %s." % ("; ".join(errs), ", ".join(m["name"] for m in p.get("modules", [])), ", ".join(g["name"] for g in p["agents"])))
+    if not items:
+        return ("", "Rien à changer : les propriétaires et fichiers demandés sont déjà ceux des modules.")
+    d = propose(u, pid, a, "modset", {"title": "Répartition des modules (%d)" % len(items), "items": items, "why": str(x.get("why") or "")})
+    return (("Proposition enregistrée dans « Décisions » : répartition de %d module(s)" % len(items)) if d else "Proposition déjà en attente : répartition des modules"), None
+
+
+def byname_in(p, name):
+    return next((g for g in p["agents"] if rights.norm(g["name"]) == rights.norm(name)), None)
 
 
 def contract_act(u, pid, p, a, x, kind, mn):
