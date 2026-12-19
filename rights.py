@@ -3,6 +3,7 @@
 Les fonctions « create_* » travaillent sur le dictionnaire du projet à l'intérieur d'un store.mutate."""
 import re
 import secrets
+import time
 from datetime import datetime
 
 from store import Err
@@ -161,6 +162,28 @@ def create_task(pp, title, desc="", parent="", who="", modules=(), by="", why=""
     return t
 
 
+def _tokens(s):
+    return {w for w in re.findall(r"\w{3,}", norm(s)) if w not in ("les", "des", "une", "pour", "dans", "avec", "sur", "tâche")}
+
+
+def similar_open_task(p, title, modules=(), threshold=0.6):
+    """Tâche ouverte (ni terminée ni système) dont le titre ressemble fortement à `title` (mots communs / mots au total ≥ seuil) et qui touche les mêmes modules
+    (ou dont l'un des deux ne cible aucun module) : candidate au doublon."""
+    a = _tokens(title)
+    if len(a) < 2:
+        return None
+    for t in p.get("tasks", []):
+        if t["status"] == "terminée" or t.get("system"):
+            continue
+        b = _tokens(t["title"])
+        if not b or len(a & b) / len(a | b) < threshold:
+            continue
+        if modules and t.get("modules") and not set(modules) & set(t["modules"]):
+            continue
+        return t
+    return None
+
+
 def create_module(pp, name, desc="", by=""):
     name = str(name or "").strip()
     if not name:
@@ -186,7 +209,7 @@ def create_bug(pp, title, desc="", sev="mineur", modules=(), by=""):
     if not title:
         raise Err(400, "titre de bug vide")
     b = {"id": uid(), "t": title, "d": str(desc or ""), "sev": sev if sev in ("mineur", "majeur", "critique") else "mineur",
-         "status": "ouvert", "by": by, "modules": list(modules)}
+         "status": "ouvert", "by": by, "modules": list(modules), "ts": time.time()}
     pp["bugs"].append(b)
     for m in (list(modules) or [""]):
         corrections_task(pp, m)

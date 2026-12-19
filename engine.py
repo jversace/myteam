@@ -101,7 +101,7 @@ ACTION_LINES = [
     '{"do":"finish","status":"done|blocked","summary":"<compte rendu précis si done ; la question précise si blocked>","options":["<choix possibles, si blocked>"]} : TERMINER le tour de ta tâche en cours (sans id à fournir) : done = fait (comme submit_task : commit, merge request, statut « à vérifier ») ; blocked = tu poses ta question à l’utilisateur (comme ask_user) et la tâche attend sa réponse. Tant que tu n’appelles pas finish, tu continues : enchaîne les actions sans t’arrêter entre deux',
     '{"do":"contract_freeze","module":"<nom du module>"} : (rédacteur du contrat ou agent principal) FIGER le contrat d’interface d’un module une fois écrit et commité : version +1, les agents concernés sont prévenus et leurs tâches liées au module peuvent démarrer',
     '{"do":"contract_unfreeze","module":"<nom du module>","why":"<raison du changement>"} : (rédacteur du contrat ou agent principal) repasser un contrat figé en brouillon pour le modifier ; les agents concernés sont prévenus',
-    '{"do":"task","title":"...","desc":"...","assignee":"<prénom>","parent":"<id de la tâche parente, vide = 1er niveau>","modules":["<module>"],"depends_on":["<id d’une tâche à terminer avant>"],"why":"<justification>"} : créer une tâche (sous-tâche libre sous tes tâches ; 1er niveau selon tes droits)',
+    '{"do":"task","title":"...","desc":"...","assignee":"<prénom>","parent":"<id de la tâche parente, vide = 1er niveau>","modules":["<module>"],"depends_on":["<id d’une tâche à terminer avant>"],"why":"<justification>","distinct":"<facultatif : si une tâche proche est déjà ouverte, ce qui change>"} : créer une tâche (sous-tâche libre sous tes tâches ; 1er niveau selon tes droits)',
     '{"do":"task_status","id":"<id>","status":"à faire|en cours|en attente|à vérifier","note":"<compte rendu>"} : statut d’une de tes tâches (« à vérifier » = fini de ton côté ; la clôture se fait par vérification)',
     '{"do":"task_review","id":"<id>","verdict":"accepted|rejected","comment":"<ce qui manque, si rejected>"} : (agent principal / QA) vérifier une tâche « à vérifier » : accepted seulement si le travail est réellement fait',
     '{"do":"relaunch","task":"<id>","note":"<consigne>"} : (agent principal) relancer l’agent d’une tâche bloquée',
@@ -554,7 +554,7 @@ def parse_acts(t):
     acts, errs = [], []
     for i, m in enumerate(ACT_RE.finditer(t), 1):
         try:
-            d = json.loads(m.group(1))
+            d = json.loads(m.group(1), strict=False)
         except ValueError as e:
             errs.append("Bloc action n° %d invalide (JSON illisible : %s) : il n'a PAS été exécuté. Renvoie-le en JSON valide "
                         "(guillemets et retours à la ligne échappés dans les chaînes, une seule action par bloc)." % (i, e))
@@ -777,7 +777,8 @@ def record_usage(u, pid, aid, svc, usage):
     tin, tout = int(usage.get("in") or 0), int(usage.get("out") or 0)
     cr, cw = int(usage.get("cache_read") or 0), int(usage.get("cache_write") or 0)
     # tokens lus dans le cache : 10 % du tarif d'entrée ; écrits dans le cache : 125 % (tarifs Anthropic du cache de 5 min)
-    cost = round((max(tin - cr - cw, 0) + cr * 0.1 + cw * 1.25) * num(svc.get("pin")) / 1e6 + tout * num(svc.get("pout")) / 1e6, 6)
+    pc = num(svc.get("pcache")) if str(svc.get("pcache", "")).strip() else num(svc.get("pin")) * 0.1      # tarif des tokens lus en cache : celui du service, sinon 10 % de l'entrée
+    cost = round((max(tin - cr - cw, 0) * num(svc.get("pin")) + cr * pc + cw * num(svc.get("pin")) * 1.25) / 1e6 + tout * num(svc.get("pout")) / 1e6, 6)
 
     def bump(d):
         d["calls"] = d.get("calls", 0) + 1
@@ -919,6 +920,22 @@ def propose(u, pid, a, kind, data):
         add_decision(pp, d)
         return d
     return mp(u, pid, f)
+
+
+def dup_guard(p, kind, data, distinct=""):
+    """Refus (texte pour l'agent) quand l'élément proposé existe déjà : module de même nom ; tâche ouverte au titre très proche (sauf si l'agent justifie en quoi elle diffère
+    avec « distinct »). Évite les modules refusés à l'acceptation et les tâches en double qui se multiplient quand l'une reste à l'abandon."""
+    if kind == "module":
+        m = next((m for m in p.get("modules", []) if rights.norm(m["name"]) == rights.norm(data.get("name"))), None)
+        if m:
+            return "Le module « %s » existe déjà (id %s) : ne le recrée pas, lie tes tâches et tes bugs à ce module." % (m["name"], m["id"])
+    if kind == "task" and not str(distinct or "").strip():
+        sim = rights.similar_open_task(p, data.get("title"), data.get("modules") or [])
+        if sim:
+            ag = by_id(p["agents"], sim.get("who"))
+            return ("Tâche semblable déjà ouverte : « %s » (id %s, statut %s, %s). Utilise-la (relaunch, message à son agent, ou demande à l'agent principal de l'affecter) au lieu d'en créer une autre. "
+                    "Si c'est bien un travail différent, refais la même demande avec \"distinct\":\"<ce qui change>\"." % (sim["title"], sim["id"], sim["status"], ("agent " + ag["name"]) if ag else "sans agent"))
+    return None
 
 
 def gate(u, pid, p, a, cap, kind, data, ctx):
@@ -1109,8 +1126,14 @@ def do_act(u, pid, aid, x, depth, ctx=None):
                     return refuse("Création refusée : tu n’es pas responsable de la tâche parente « %s »." % par["title"])
                 if rights.depth(p, par) >= rights.MAX_TASK_DEPTH:
                     return refuse("Profondeur maximale des sous-tâches atteinte (%d niveaux)." % rights.MAX_TASK_DEPTH)
+            dup = dup_guard(p, "task", data, x.get("distinct"))
+            if dup:
+                return refuse(dup)
             return gate(u, pid, p, a, "subtask" if parent else "task_top", "task", data, ctx)
         if kind == "module":
+            dup = dup_guard(p, "module", {"name": x.get("name", "")})
+            if dup:
+                return refuse(dup)
             return gate(u, pid, p, a, "module", "module", {"name": x.get("name", ""), "desc": x.get("desc", ""), "why": str(x.get("why", ""))}, ctx)
         if kind == "bug":
             return gate(u, pid, p, a, "bug", "bug", {"title": x.get("title", ""), "desc": x.get("desc", ""), "sev": x.get("sev"),
@@ -1460,10 +1483,16 @@ def decide(u, pid, did, decision, note="", fields=None, answer=""):
         pay.update({k: v for k, v in (fields or {}).items() if k in ("title", "desc", "name") and str(v).strip()})
 
         def g(pp):
-            msg = rights.create_from(pp, d["kind"], pay, d["byName"])
+            try:
+                msg = rights.create_from(pp, d["kind"], pay, d["byName"])
+            except Err as e:
+                if e.code != 409:
+                    raise
+                msg = "rien à créer, %s" % e.msg                 # déjà existant (proposition faite avant sa création, ou en double) : la décision est close, pas d'erreur
             by_id(pp["decisions"], did).update(status="acceptée", payload=pay, done=now(), n_done=rights.next_seq(pp))
             return msg
         log(u, pid, "Système", d["byName"], "Proposition acceptée — %s" % mp(u, pid, g))
+        spawn(tick, u, pid)                                   # la tâche acceptée peut être affectée et lancée aussitôt
         return
     mp(u, pid, lambda pp: by_id(pp["decisions"], did).update(status="refusée", note=str(note or ""), done=now(), n_done=rights.next_seq(pp)))
     log(u, pid, "Vous", d["byName"], "Proposition « %s » refusée.%s" % (title, (" Motif : " + note) if note else ""))
@@ -3823,6 +3852,69 @@ def wf_timers(u, pid):
                 log(u, pid, "Système", "Vous", "Workflow « %s » : déclenchement par minuterie impossible (%s)." % (w.get("name"), e.msg))
 
 
+BUG_GRACE = 90      # secondes laissées à l'agent qui déclare un bug pour créer lui-même sa tâche de correction avant que l'application ne le fasse
+
+
+def pick_assignee(p, t):
+    """(agent, raison) à qui affecter la tâche sans agent `t`, choisi par le code : propriétaire d'un de ses modules, sinon responsable de sa tâche parente,
+    sinon agent par défaut du projet. (None, "") si rien ne permet de choisir : l'agent principal décide."""
+    ok = lambda a: bool(a) and a.get("mode") != "manual"
+    for mid in t.get("modules") or []:
+        m = by_id(p.get("modules", []), mid)
+        a = by_id(p["agents"], (m or {}).get("owner"))
+        if ok(a):
+            return a, "propriétaire du module « %s »" % m["name"]
+    par = by_id(p["tasks"], t.get("parent"))
+    while par:
+        a = by_id(p["agents"], par.get("who"))
+        if ok(a):
+            return a, "responsable de la tâche parente « %s »" % par["title"]
+        par = by_id(p["tasks"], par.get("parent"))
+    a = by_id(p["agents"], p.get("default_assignee"))
+    if ok(a):
+        return a, "agent par défaut du projet"
+    return None, ""
+
+
+def auto_work(u, pid):
+    """Affectation automatique (`auto_assign` = on) : crée la tâche de correction de chaque bug resté sans tâche, puis affecte les tâches « à faire » sans agent
+    (feuilles seulement). Le lancement est fait ensuite par `dispatch`. Aucun appel IA : remplace les workflows d'affectation."""
+    if snap(u, pid).get("auto_assign") != "on":
+        return
+    t0 = time.time()
+
+    def f(pp):
+        out = []
+        for b in pp.get("bugs", []):
+            if b["status"] not in ("ouvert", "rouvert") or t0 - b.get("ts", 0) < BUG_GRACE:
+                continue
+            tasks = [t for t in pp["tasks"] if t.get("bug") == b["id"]]
+            if any(t["status"] != "terminée" for t in tasks):
+                continue
+            title = ("Corriger : %s" if not tasks else "Corriger (nouvelle tentative %d) : %%s" % (len(tasks) + 1)) % b["t"]
+            desc = "Bug (%s) : %s\n\n%s\n\nAnalyse la cause réelle, corrige-la, vérifie avec les outils disponibles et indique dans le compte rendu la cause et la vérification faite." % (b.get("sev", "mineur"), b["t"], b.get("d", ""))
+            try:
+                t = rights.add_fix_task(pp, b, title[:160], desc.strip(), by="Système")
+            except Err:
+                continue
+            out.append("Bug « %s » : sous-tâche de correction créée automatiquement (« %s »)." % (b["t"], t["title"]))
+        parents = {t.get("parent") for t in pp["tasks"] if t.get("parent")}
+        for t in pp["tasks"]:
+            if t["status"] != "à faire" or t.get("who") or t.get("system") or t["id"] in parents:
+                continue
+            a, why = pick_assignee(pp, t)
+            if a:
+                t["who"], t["auto_assigned"] = a["id"], True
+                t.pop("auto_noassign", None)
+                out.append("Tâche « %s » affectée automatiquement à %s (%s)." % (t["title"], a["name"], why))
+            elif not t.get("auto_noassign"):
+                t["auto_noassign"] = True
+                out.append("Tâche « %s » sans agent : aucun propriétaire de module ni agent par défaut (réglage « Affectation automatique ») ; l'agent principal ou vous devez l'affecter." % t["title"])
+        return out
+    for m in mp(u, pid, f):
+        log(u, pid, "Système", "Vous", m)
+
+
 def dispatch(u, pid, p, t0, force=False):
     """Lancement automatique : les tâches prêtes (assignées, à faire, dépendances satisfaites) démarrent sans intervention, une par agent."""
     if p.get("autopilot") == "off" and not force:
@@ -3908,6 +4000,7 @@ def _tick(u, pid):
     if any(c["status"] in OPEN_CONFLICT for c in p.get("conflicts", [])):
         reconcile_conflicts(u, pid)                        # un conflit levé entre-temps ne doit pas bloquer les agents
     resume_interrupted(u, pid)                             # tâches interrompues (message, workflow, suivi) que plus rien ne fait avancer
+    auto_work(u, pid)                                      # bugs sans tâche de correction, tâches sans agent : affectés par le code (réglage du projet)
     p = snap(u, pid)
     dispatch(u, pid, p, t0)
     mg = by_id(p["agents"], p.get("mainId"))

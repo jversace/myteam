@@ -56,7 +56,7 @@ def tool_block(args):
     """Ramène un appel d'outil au format historique : bloc ```action contenant le JSON (déjà valide, ou brut s'il ne l'est pas : l'agent en sera informé)."""
     if isinstance(args, str):
         try:
-            args = json.loads(args or "{}")
+            args = json.loads(args or "{}", strict=False)       # retours à la ligne et tabulations bruts dans les chaînes : tolérés
         except ValueError:
             return "\n```action\n%s\n```" % args
     return "\n```action\n%s\n```" % json.dumps(args, ensure_ascii=False)
@@ -153,6 +153,10 @@ def call_ai(s, system, messages, max_tokens=8192, native=True):
             text, calls = text + tool_block((tc.get("function") or {}).get("arguments")), calls + 1
         cut = bool(calls) and res["choices"][0].get("finish_reason") == "length"
         usage = {"in": us.get("prompt_tokens", 0), "out": us.get("completion_tokens", 0)}
+        # lectures du cache : DeepSeek (prompt_cache_hit_tokens) ou OpenAI et compatibles (prompt_tokens_details.cached_tokens) ; elles sont déjà comprises dans prompt_tokens
+        cr = us.get("prompt_cache_hit_tokens") or (us.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+        if cr:
+            usage["cache_read"] = int(cr)
     r = Reply(text + (TRUNCATED if cut else ""))
     r.usage = usage
     r.tool_calls = calls
