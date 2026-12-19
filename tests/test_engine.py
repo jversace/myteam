@@ -237,7 +237,7 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 os.environ["APM_GITHUB_API"] = "http://127.0.0.1:%d" % srv.server_port
 os.environ["APM_DATA"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import ai, engine, github, perimeter, store  # noqa: E402
+import ai, engine, github, perimeter, rights, store  # noqa: E402
 import project_rules as prules  # noqa: E402
 from ai import Reply  # noqa: E402
 from store import Err  # noqa: E402
@@ -416,7 +416,7 @@ class Droits(unittest.TestCase):
         note, back = self.act("a1", do="task", title="Sous Autre", parent="t2")              # le principal : partout
         self.assertIn("Tâche créée", note)
         self.assertEqual([t["title"] for t in proj()["tasks"] if t.get("parent")], ["Écrire l'API", "Sous Autre"])
-        self.assertIn("doublon", self.act("a2", do="task", title="écrire l'api", parent="t1")[1])
+        self.assertIn("déjà", self.act("a2", do="task", title="écrire l'api", parent="t1")[1])         # doublon : refusé (garde-fou de tâche semblable depuis la 1.11.0)
 
     def test_autonomie_du_projet(self):
         self.set(autonomy="prudent")
@@ -2426,7 +2426,9 @@ class Chantier0(unittest.TestCase):
         _, acts, errs = engine.parse_acts('```action\n[{"do":"read_file","path":"a"},{"do":"read_file","path":"b"}]\n```')      # liste dans un bloc
         self.assertEqual([x["path"] for x in acts], ["a", "b"])
         self.assertEqual(errs, [])
-        _, acts, errs = engine.parse_acts('```action\n{"do":"write_file","content":"ligne 1\nligne 2"}\n```')                  # retour à la ligne non échappé
+        _, acts, errs = engine.parse_acts('```action\n{"do":"write_file","content":"ligne 1\nligne 2"}\n```')                  # retour à la ligne non échappé : toléré depuis la 1.11.0
+        self.assertEqual((acts, errs), ([{"do": "write_file", "content": "ligne 1\nligne 2"}], []))
+        _, acts, errs = engine.parse_acts('```action\n{"do":"write_file","content":"ligne 1", oups}\n```')                       # vraiment illisible : signalé
         self.assertEqual((acts, len(errs)), ([], 1))
         self.assertIn("n° 1 invalide", errs[0])
         clean, acts, errs = engine.parse_acts('Début\n```action\n{"do":"write_file","content":"tronqué')                       # réponse coupée
@@ -3113,6 +3115,170 @@ class P1Perimetres(unittest.TestCase):
         self.assertTrue(engine.UNRUNNABLE.search("bash: godot: command not found"))
         self.assertFalse(engine.UNRUNNABLE.search("FAILED test_x: expected 3 got 4"))
         self.assertFalse(engine.UNRUNNABLE.search("Fichier de ressource introuvable dans le test"))
+
+
+class P11Automatismes(unittest.TestCase):
+    """V1.11.0 — affectation et correction automatiques, doublons, JSON tolérant, compteurs de cache."""
+    def setUp(self):
+        reset()
+        st = make_state()
+        pr = st["projects"][0]
+        pr["auto_assign"] = "on"
+        pr["modules"] = [{"id": "m1", "name": "Socle", "desc": "", "owner": "a2"}, {"id": "m2", "name": "Rendu", "desc": ""}]
+        pr["tasks"] = []
+        store.wj(store.state_path("u"), st)
+        self.sp = mock.patch.object(engine, "spawn", lambda *a, **k: None)
+        self.sp.start()
+
+    def tearDown(self):
+        self.sp.stop()
+
+    def edit(self, fn):
+        st = store.load("u")
+        fn(st["projects"][0])
+        store.wj(store.state_path("u"), st)
+
+    def task(self, tid, title, **kw):
+        t = {"id": tid, "parent": "", "title": title, "desc": "", "who": "", "status": "à faire", "modules": [], "by": ""}
+        t.update(kw)
+        self.edit(lambda p: p["tasks"].append(t))
+
+    def who(self, tid):
+        return next(t for t in proj()["tasks"] if t["id"] == tid).get("who")
+
+    # -- affectation automatique
+    def test_affectation_par_proprietaire_parent_puis_defaut(self):
+        self.edit(lambda p: p.update(default_assignee="a1"))
+        self.task("p0", "Parent", who="a2", status="en cours")
+        self.task("t1", "Dans le socle", modules=["m1"])
+        self.task("t2", "Sous-tâche", parent="p0")
+        self.task("t3", "Sans rien")
+        self.task("t4", "Parent sans agent")
+        self.task("t5", "Enfant d'un parent sans agent", parent="t4")
+        engine.auto_work("u", "p1")
+        self.assertEqual([self.who(i) for i in ("t1", "t2", "t3", "t4", "t5")], ["a2", "a2", "a1", "", "a1"])   # un parent n'est pas affecté : ses feuilles le sont
+        log = " ".join(x["text"] for x in proj()["log"])
+        self.assertIn("propriétaire du module « Socle »", log)
+        self.assertIn("responsable de la tâche parente", log)
+        self.assertIn("agent par défaut du projet", log)
+
+    def test_sans_proprietaire_ni_defaut_une_seule_alerte(self):
+        self.task("t1", "Orpheline")
+        engine.auto_work("u", "p1")
+        engine.auto_work("u", "p1")
+        self.assertEqual(self.who("t1"), "")
+        self.assertEqual(sum("sans agent" in x["text"] for x in proj()["log"]), 1)
+
+    def test_inactive_ne_fait_rien_et_agent_manuel_ignore(self):
+        self.task("t1", "x y z", modules=["m1"])
+        self.edit(lambda p: p.update(auto_assign="off"))
+        engine.auto_work("u", "p1")
+        self.assertEqual(self.who("t1"), "")
+        self.edit(lambda p: (p.update(auto_assign="on"), p["agents"][1].update(mode="manual")))
+        engine.auto_work("u", "p1")
+        self.assertEqual(self.who("t1"), "")
+
+    def test_bug_sans_tache_recoit_une_correction_affectee(self):
+        def f(p):
+            p["bugs"] = [{"id": "b1", "t": "Plantage au chargement", "d": "trace…", "sev": "majeur", "status": "ouvert", "by": "Alice", "modules": ["m1"], "ts": time.time() - 600},
+                         {"id": "b2", "t": "Bug tout frais", "d": "", "sev": "mineur", "status": "ouvert", "by": "Alice", "modules": [], "ts": time.time()}]
+        self.edit(f)
+        engine.auto_work("u", "p1")
+        p = proj()
+        fix = [t for t in p["tasks"] if t.get("bug") == "b1"]
+        self.assertEqual((len(fix), fix[0]["title"], fix[0]["who"], p["bugs"][0]["status"]), (1, "Corriger : Plantage au chargement", "a2", "en correction"))
+        self.assertIn("Analyse la cause réelle", fix[0]["desc"])
+        self.assertFalse([t for t in p["tasks"] if t.get("bug") == "b2"])                       # délai de grâce : l'agent peut créer lui-même sa tâche
+        engine.auto_work("u", "p1")
+        self.assertEqual(len([t for t in proj()["tasks"] if t.get("bug") == "b1"]), 1)         # une seule fois
+
+    def test_bug_rouvert_apres_correction_recoit_une_nouvelle_tentative(self):
+        self.task("c1", "Corriger : X", status="terminée", bug="b1")
+        self.edit(lambda p: p.update(bugs=[{"id": "b1", "t": "X", "d": "", "sev": "mineur", "status": "rouvert", "by": "Alice", "modules": [], "ts": 0}]))
+        engine.auto_work("u", "p1")
+        self.assertIn("Corriger (nouvelle tentative 2) : X", [t["title"] for t in proj()["tasks"]])
+
+    def test_bug_declare_porte_un_horodatage(self):
+        b = rights.create_bug({"bugs": [], "tasks": [], "modules": []}, "t", by="x")
+        self.assertTrue(time.time() - b["ts"] < 5)
+
+    # -- doublons
+    def act(self, aid, **x):
+        n, back = engine.do_act("u", "p1", aid, x, 0)
+        return n, back or ""
+
+    def test_module_existant_refuse_a_la_proposition(self):
+        n, back = self.act("a1", do="module", name="socle", desc="x")
+        self.assertIn("existe déjà", back)
+        self.assertEqual(len(proj()["modules"]), 2)
+
+    def test_accepter_une_proposition_en_double_ferme_la_decision(self):
+        d = engine.propose("u", "p1", proj()["agents"][0], "module", {"name": "Socle", "desc": "double"})
+        engine.decide("u", "p1", d["id"], "accept")
+        dd = next(x for x in proj()["decisions"] if x["id"] == d["id"])
+        self.assertEqual(dd["status"], "acceptée")
+        self.assertTrue(any("rien à créer" in x["text"] for x in proj()["log"]))
+        self.assertEqual(len(proj()["modules"]), 2)
+
+    def test_tache_semblable_refusee_sauf_si_distincte(self):
+        self.task("t1", "Corriger durablement l'erreur de typage de l'adaptateur", who="a2", status="en cours", modules=["m1"])
+        n, back = self.act("a1", do="task", title="Corriger l'erreur de typage de l'adaptateur d'environnement", modules=["Socle"], assignee="Bob")
+        self.assertIn("Tâche semblable déjà ouverte", back)
+        self.assertIn("distinct", back)
+        self.assertEqual(len(proj()["tasks"]), 1)
+        n, back = self.act("a1", do="task", title="Corriger l'erreur de typage de l'adaptateur d'environnement", modules=["Socle"], assignee="Bob",
+                           distinct="cible le cast dans socle_visuel.gd, pas l'adaptateur")
+        self.assertNotIn("semblable", n + back)
+        self.assertTrue(len(proj()["tasks"]) == 2 or "Proposition enregistrée" in n + back)           # créée, ou proposée à l'utilisateur selon les droits du rôle
+
+    def test_tache_semblable_ignoree_si_terminee_ou_autre_module(self):
+        self.task("t1", "Corriger l'erreur de typage de l'adaptateur", status="terminée", modules=["m1"])
+        self.task("t2", "Configurer le rendu de l'environnement lumineux", who="a2", modules=["m2"])
+        self.assertIsNone(rights.similar_open_task(proj(), "Corriger l'erreur de typage de l'adaptateur", ["m1"]))
+        self.assertIsNone(rights.similar_open_task(proj(), "Configurer le rendu de l'environnement lumineux", ["m1"]))
+        self.assertIsNotNone(rights.similar_open_task(proj(), "Configurer le rendu de l'environnement lumineux", ["m2"]))
+        self.assertIsNone(rights.similar_open_task(proj(), "Autre sujet complètement différent", []))
+
+    # -- JSON tolérant
+    def test_json_avec_retour_a_la_ligne_brut_est_accepte(self):
+        raw = '```action\n{"do":"write_file","path":"a.gd","content":"ligne 1\nligne 2\tfin"}\n```'
+        clean, acts, errs = engine.parse_acts(raw)
+        self.assertEqual((errs, acts[0]["content"]), ([], "ligne 1\nligne 2\tfin"))
+        clean, acts, errs = engine.parse_acts(ai.tool_block('{"do":"note","text":"a\nb"}'))
+        self.assertEqual((errs, acts), ([], [{"do": "note", "text": "a\nb"}]))
+
+    # -- cache
+    def test_compteurs_de_cache_deepseek_et_openai(self):
+        for field, us in (("DeepSeek", {"prompt_tokens": 1000, "completion_tokens": 10, "prompt_cache_hit_tokens": 800, "prompt_cache_miss_tokens": 200}),
+                          ("OpenAI", {"prompt_tokens": 1000, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": 800}})):
+            h = lambda path, body, us=us: (200, {"choices": [{"message": {"content": "ok"}}], "usage": us})
+            r = P0Fiabilite.serveur(self, h) if False else None
+        # serveur factice minimal
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                b = json.dumps({"choices": [{"message": {"content": "ok"}}], "usage": H.us}).encode()
+                self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        sv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=sv.serve_forever, daemon=True).start()
+        self.addCleanup(sv.shutdown)
+        s = {"apiKey": "k", "url": "http://127.0.0.1:%d/v1" % sv.server_port, "kind": "openai", "model": "m"}
+        for us in ({"prompt_tokens": 1000, "completion_tokens": 10, "prompt_cache_hit_tokens": 800}, {"prompt_tokens": 1000, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": 800}}):
+            H.us = us
+            r = ai.call_ai(s, "sys", [{"role": "user", "content": "x"}])
+            self.assertEqual((r.usage["in"], r.usage["cache_read"]), (1000, 800))
+        H.us = {"prompt_tokens": 1000, "completion_tokens": 10}
+        self.assertNotIn("cache_read", ai.call_ai(s, "sys", [{"role": "user", "content": "x"}]).usage)
+
+    def test_cout_avec_tarif_de_cache(self):
+        svc = {"pin": "1", "pout": "2", "pcache": "0.25", "model": "m"}
+        engine.record_usage("u", "p1", "a2", svc, {"in": 1000000, "out": 0, "cache_read": 800000})
+        self.assertAlmostEqual(proj()["usage"]["cost"], 0.2 * 1 + 0.8 * 0.25, places=6)         # 200 000 au tarif plein + 800 000 au tarif du cache
+        engine.record_usage("u", "p1", "a2", {"pin": "1", "pout": "0", "model": "m"}, {"in": 1000000, "out": 0, "cache_read": 800000})
+        self.assertAlmostEqual(proj()["usage"]["cost"], 0.4 + 0.2 + 0.08, places=6)              # défaut : 10 % du tarif d'entrée
 
 
 if __name__ == "__main__":

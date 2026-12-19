@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.10.0** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.11.0** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -103,6 +103,7 @@ Un **service IA** est un fournisseur de modèle : Claude (API Anthropic) ou tout
 - **Modifier** : nom, adresse (URL de base), **modèle**, **tarif** (en dollars par million de tokens, entrée et sortie : à saisir vous-même, car les tarifs changent), **points forts** et **points faibles** (pour vous souvenir à quoi chaque service sert le mieux).
 - **Révoquer** : retire le service.
 - **Proxy pour ce service** (dans **Modifier**) : *Suivre le réglage global* (défaut) ou *Toujours sans proxy* (service interne ou local).
+- **Tarif des tokens lus en cache** (dans **Modifier**) : $ par million de tokens lus dans le cache du fournisseur (DeepSeek, OpenAI, Claude) ; vide = 10 % du tarif d'entrée. Le cache est compté pour tous les services.
 - **Appels d'outils natifs** (dans **Modifier**) : *Automatique* (défaut) ou *Désactivés*. Les agents déclenchent leurs actions par appel d'outil (function calling) : arguments toujours en JSON valide, plusieurs actions dans une même réponse. Si le service refuse les outils, l'application revient seule au texte. Désactivez-les seulement si un service se comporte mal avec les outils.
 
 Sans tarif, l'application compte seulement les tokens (pas le coût).
@@ -167,6 +168,10 @@ Quand une nouvelle décision remplace une ancienne sur le même sujet, l'ancienn
 #### Modules
 
 **Périmètre et contrat** (fenêtre du module). *Propriétaire* + *fichiers* : seul le propriétaire (et l'agent principal) peut écrire dans ces fichiers ; les autres lui écrivent avec `notify`. *Contrat* : fichier décrivant les interfaces du module (API, signaux, invariants), avec son *rédacteur* et son état, **brouillon** ou **figé** (version +1 à chaque figeage). Tant que le contrat est en brouillon, les tâches liées au module ne démarrent pas (sauf celle du rédacteur) ; une fois figé, il ne se modifie plus sans repasser en brouillon (`contract_unfreeze` avec une raison, les agents concernés sont prévenus). Motifs de fichiers : un par ligne, `*` (dans un dossier), `**` (toute profondeur), `dossier/`, ou fichier exact. Sans propriétaire ni contrat, un module ne change rien.
+
+**Affectation automatique** (onglet Git > *Affectation automatique*). Quand elle est active, l'application, sans IA : crée la sous-tâche de correction de chaque bug resté sans tâche au bout de 90 secondes, puis affecte chaque tâche « à faire » sans agent : au **propriétaire de l'un de ses modules**, sinon au **responsable de sa tâche parente**, sinon à l'**agent par défaut** (à choisir). Les tâches prêtes démarrent ensuite seules (suivi automatique actif). Sans propriétaire ni agent par défaut, la tâche reste à affecter par l'agent principal ou par vous (une alerte est écrite dans l'historique). À associer au droit *libre* de l'agent principal pour la création de tâches de premier niveau.
+
+**Doublons.** Un module qui existe déjà est refusé dès la proposition ; une tâche très proche d'une tâche ouverte des mêmes modules est refusée (l'agent peut insister avec `distinct` en expliquant ce qui change). Si vous acceptez une proposition devenue un doublon, la décision se ferme.
 
 **Fusion automatique des merge requests** (onglet Git > *Fusion des merge requests*). En mode git local, une merge request est fusionnée sans validateur quand tous les contrôles bloquants sont verts (il en faut au moins un dont l'état de référence est vert) et qu'elle ne touche aucun fichier protégé (contrats des modules et motifs que vous listez). Sinon elle est relue par l'agent principal, et la raison est notée dans l'historique. Option : accepter automatiquement la tâche liée à une MR ainsi fusionnée.
 Les grands blocs fonctionnels du projet : **Nouveau module**, **Modifier**, **Supprimer**. Une tâche ou un bug peut être rattaché à **plusieurs** modules.
