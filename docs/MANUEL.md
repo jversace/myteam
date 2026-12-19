@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.11.0** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.12.0** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -168,6 +168,10 @@ Quand une nouvelle décision remplace une ancienne sur le même sujet, l'ancienn
 #### Modules
 
 **Périmètre et contrat** (fenêtre du module). *Propriétaire* + *fichiers* : seul le propriétaire (et l'agent principal) peut écrire dans ces fichiers ; les autres lui écrivent avec `notify`. *Contrat* : fichier décrivant les interfaces du module (API, signaux, invariants), avec son *rédacteur* et son état, **brouillon** ou **figé** (version +1 à chaque figeage). Tant que le contrat est en brouillon, les tâches liées au module ne démarrent pas (sauf celle du rédacteur) ; une fois figé, il ne se modifie plus sans repasser en brouillon (`contract_unfreeze` avec une raison, les agents concernés sont prévenus). Motifs de fichiers : un par ligne, `*` (dans un dossier), `**` (toute profondeur), `dossier/`, ou fichier exact. Sans propriétaire ni contrat, un module ne change rien.
+
+**Répartition des modules par l'agent principal.** Demandez-lui de répartir les modules entre les agents : il vous soumet un lot (action `module_set`) dans l'onglet **Décisions**, avec pour chaque module l'ancien et le nouveau propriétaire et les fichiers éventuels. *Accepter* applique tout le lot, *Refuser* ne change rien. Le propriétaire reçoit ensuite les tâches de son module (affectation automatique) ; avec des fichiers renseignés, lui seul peut y écrire. Vous pouvez aussi renseigner propriétaires et fichiers à la main (Modules > Modifier).
+
+**Cache copié dans les nouveaux espaces de travail** (onglet Git). Liste de dossiers non versionnés (un par ligne, ex. `.godot`) copiés depuis l'espace d'intégration dans chaque *nouvel* espace d'agent, pour éviter un réimport complet. Un dossier déjà présent n'est jamais écrasé.
 
 **Affectation automatique** (onglet Git > *Affectation automatique*). Quand elle est active, l'application, sans IA : crée la sous-tâche de correction de chaque bug resté sans tâche au bout de 90 secondes, puis affecte chaque tâche « à faire » sans agent : au **propriétaire de l'un de ses modules**, sinon au **responsable de sa tâche parente**, sinon à l'**agent par défaut** (à choisir). Les tâches prêtes démarrent ensuite seules (suivi automatique actif). Sans propriétaire ni agent par défaut, la tâche reste à affecter par l'agent principal ou par vous (une alerte est écrite dans l'historique). À associer au droit *libre* de l'agent principal pour la création de tâches de premier niveau.
 

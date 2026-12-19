@@ -10,6 +10,7 @@ Voir docs/SPEC-git-local.md. Principes :
 import base64
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -166,7 +167,21 @@ def preflight(root, remote=""):
 
 
 # ---------- dépôt
+def parse_seed_dirs(text):
+    """Dossiers de cache à copier dans chaque nouvel espace de travail : un chemin relatif par ligne ou séparé par des virgules (ex. `.godot`).
+    Refusés : chemins absolus, `..`, `.git`, `.myteam` ; 5 dossiers au maximum."""
+    out = []
+    for raw in str(text or "").replace(",", "\n").splitlines():
+        d = raw.strip().replace("\\", "/").strip("/")
+        if not d or d.startswith("#") or os.path.isabs(raw.strip()) or ".." in d.split("/") or d.split("/")[0] in (".git", ".myteam") or d in out:
+            continue
+        out.append(d)
+    return out[:5]
+
+
 class LocalGit:
+    seed_dirs = ()
+
     def __init__(self, root, remote="", token="", base="main", integration="develop"):
         self.root = os.path.realpath(root)
         self.remote, self.token, self.base, self.integration = remote or "", token or "", base or "main", integration or "develop"
@@ -296,7 +311,28 @@ class LocalGit:
             if not self.has(src):
                 raise Err(404, "Branche source « %s » introuvable" % src)
             self.g("worktree", "add", "-b", branch, path, src)
+        self.seed(path)
         return path
+
+    def seed(self, path):
+        """Copie dans un worktree NEUF les dossiers de cache listés (`seed_dirs`, ex. `.godot`) depuis le worktree d'intégration (sinon le dépôt racine) : ils ne sont pas
+        versionnés, et sans eux chaque worktree doit tout réimporter. Un dossier déjà présent n'est jamais écrasé ; toute erreur de copie est ignorée (le cache se recrée seul).
+        Retourne la liste des dossiers copiés."""
+        done = []
+        for d in self.seed_dirs or ():
+            dst = os.path.join(path, *d.split("/"))
+            if os.path.exists(dst):
+                continue
+            for base in (os.path.join(self.wt_dir, "_integration"), self.root):
+                src = os.path.join(base, *d.split("/"))
+                if os.path.isdir(src) and os.path.realpath(src) != os.path.realpath(dst):
+                    try:
+                        shutil.copytree(src, dst, symlinks=True)
+                        done.append(d)
+                    except (OSError, shutil.Error):
+                        shutil.rmtree(dst, ignore_errors=True)
+                    break
+        return done
 
     def switch(self, name, branch, source=None, agent="myteam"):
         """Met le worktree de `name` sur `branch` (créée depuis `source` si besoin). S'il est sur une autre branche, le travail non commité y est
