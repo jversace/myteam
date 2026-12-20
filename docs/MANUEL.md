@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.13.0** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.14.0** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -172,6 +172,12 @@ Quand une nouvelle décision remplace une ancienne sur le même sujet, l'ancienn
 **Répartition des modules par l'agent principal.** Demandez-lui de répartir les modules entre les agents : il vous soumet un lot (action `module_set`) dans l'onglet **Décisions**, avec pour chaque module l'ancien et le nouveau propriétaire et les fichiers éventuels. *Accepter* applique tout le lot, *Refuser* ne change rien. Le propriétaire reçoit ensuite les tâches de son module (affectation automatique) ; avec des fichiers renseignés, lui seul peut y écrire. Vous pouvez aussi renseigner propriétaires et fichiers à la main (Modules > Modifier).
 
 **Cache copié dans les nouveaux espaces de travail** (onglet Git). Liste de dossiers non versionnés (un par ligne, ex. `.godot`) copiés depuis l'espace d'intégration dans chaque *nouvel* espace d'agent, pour éviter un réimport complet. Un dossier déjà présent n'est jamais écrasé.
+
+**Escalade d'une tâche refusée plusieurs fois.** Après trois refus à la vérification, la question vous montre le dernier motif du vérificateur et le compte rendu de l'agent. Quatre réponses : relancer, mettre en pause, abandonner, ou **valider la tâche telle quelle**. Dès la deuxième sollicitation, valider est la réponse recommandée.
+
+**Bugs.** Un agent doit fournir le fichier ou les étapes pour reproduire (ou une description détaillée), avec idéalement l'attendu, l'obtenu et la version de l'outil. Un bug qui ne se reproduit pas passe au statut **non reproductible** (avec une note expliquant ce qui a été essayé) et ne reçoit pas de tâche de correction.
+
+**Contrôle de cohérence.** En plus de l'analyse IA, l'application signale sans IA les instructions et règles en quasi-doublon et celles qui citent une action inexistante.
 
 **Tâches parentes (tâches qui ont des sous-tâches).** Elles ne sont jamais exécutées ni vérifiées par un agent : ce sont des regroupements. Avec *Affectation et statuts automatiques* active, l'application (sans IA) leur donne un **responsable** : le propriétaire du module si elles n'en touchent qu'un, sinon l'agent auquel toutes les sous-tâches sont affectées, sinon (sous-tâches réparties entre plusieurs agents) le chef de projet ; un responsable choisi à la main est conservé. Leur **statut** suit les sous-tâches : *en cours* dès que l'une est entamée, *à vérifier* ou *terminée* quand toutes le sont ; une sous-tâche ajoutée ou rouverte rouvre la tâche parente. « En cours » signifie seulement que la tâche peut être interrogée globalement. Si une tâche parente contient aussi du travail propre, l'agent principal la découpe avec `task_split` (demandez-le-lui) : une sous-tâche « … — travail propre » reprend ses actions.
 

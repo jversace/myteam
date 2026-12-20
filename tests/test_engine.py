@@ -239,6 +239,7 @@ os.environ["APM_DATA"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ai, engine, github, perimeter, rights, store  # noqa: E402
 import project_rules as prules  # noqa: E402
+import project_rules as prules  # noqa: E402
 from ai import Reply  # noqa: E402
 from store import Err  # noqa: E402
 
@@ -434,7 +435,7 @@ class Droits(unittest.TestCase):
         self.assertEqual(proj()["decisions"][0]["status"], "acceptée")
 
     def test_cycle_de_vie_d_un_bug(self):
-        note, _ = self.act("a2", do="bug", title="Crash login", sev="majeur", modules=["Auth"])
+        note, _ = self.act("a2", do="bug", title="Crash login", file="auth.py:42", sev="majeur", modules=["Auth"])      # un bug sans fichier ni étapes est refusé depuis la 1.14.0
         p = proj()
         bug = p["bugs"][0]
         self.assertEqual((bug["status"], bug["modules"]), ("ouvert", ["m1"]))
@@ -3580,6 +3581,113 @@ class P13Parentes(unittest.TestCase):
         self.assertFalse(engine.action_applies(p, p["agents"][1], "task_split"))
         self.assertFalse(engine.action_applies(p, p["agents"][2], "task_split"))
         self.assertIn("task_split", [engine._aname(l) for l in engine.ACTION_LINES])
+
+
+class P14Qualite(unittest.TestCase):
+    """V1.14.0 — lot P2 : escalades utiles, contrôle des textes de règles, bugs reproductibles."""
+    def setUp(self):
+        reset()
+        st = make_state()
+        pr = st["projects"][0]
+        pr["tasks"] = [{"id": "t1", "parent": "", "title": "Réaligner le socle", "desc": "", "who": "a2", "status": "à vérifier", "modules": [], "by": "",
+                        "result": "J'ai renommé les signaux.", "reviews": engine.MAX_REVIEWS - 1}]
+        pr["bugs"] = [{"id": "b1", "t": "Plantage", "d": "trace", "sev": "mineur", "status": "ouvert", "by": "Bob", "modules": [], "ts": 0}]
+        store.wj(store.state_path("u"), st)
+        self.sp = mock.patch.object(engine, "spawn", lambda *a, **k: None)
+        self.sp.start()
+
+    def tearDown(self):
+        self.sp.stop()
+
+    def act(self, aid, **x):
+        n, back = engine.do_act("u", "p1", aid, x, 0)
+        return n or "", back or ""
+
+    def esc(self):
+        return [d for d in proj().get("decisions", []) if d.get("escalation") and d["status"] == "attente"]
+
+    def refuse_once(self):
+        st = store.load("u")
+        st["projects"][0]["tasks"][0].update(status="à vérifier", reviews=engine.MAX_REVIEWS - 1)
+        store.wj(store.state_path("u"), st)
+        engine.apply_review("u", "p1", "t1", "Alice", "rejected", "il manque le test du signal heure")
+
+    # -- escalade
+    def test_escalade_apres_refus_montre_les_deux_avis_et_propose_de_valider(self):
+        self.refuse_once()
+        d = self.esc()
+        self.assertEqual(len(d), 1)
+        self.assertEqual(len(d[0]["options"]), 4)
+        self.assertEqual(d[0]["options"][3], "Valider la tâche telle quelle")
+        self.assertIn("Dernier motif du vérificateur : il manque le test du signal heure", d[0]["question"])
+        self.assertIn("Compte rendu de l'agent : J'ai renommé les signaux.", d[0]["question"])
+        self.assertEqual(d[0]["recommendation"], "Relancer la tâche")                  # 1re fois : relancer reste raisonnable
+        self.refuse_once()
+        d = self.esc()
+        self.assertEqual(len(d), 1)                                                     # la décision en attente est remplacée, pas dupliquée
+        self.assertIn("2-ème fois", d[0]["question"])
+        self.assertEqual(d[0]["recommendation"], "Valider la tâche telle quelle")       # 2e fois : relancer ne règle rien
+
+    def test_valider_telle_quelle_cloture_la_tache(self):
+        self.refuse_once()
+        d = self.esc()[0]
+        engine.decide("u", "p1", d["id"], "answer", answer=d["options"][3], note="Ça me va")
+        t = proj()["tasks"][0]
+        self.assertEqual((t["status"], t["reviewed"]["by"]), ("terminée", "Vous"))
+        self.assertIn("Ça me va", t["reviewed"]["note"])
+        for k in ("esc_n", "blocked", "reviews"):
+            self.assertNotIn(k, t)
+        self.assertEqual(self.esc(), [])
+
+    def test_escalade_sur_echec_technique_garde_ses_trois_options(self):
+        pp = proj()
+        d = engine.add_escalation(pp, pp["tasks"][0], "sa soumission a échoué 3 fois.")
+        self.assertEqual(len(d["options"]), 3)
+        self.assertEqual(d["recommendation"], "Relancer la tâche")
+
+    # -- lint des textes
+    def test_lint_doublons_et_references_inconnues(self):
+        p = {"agents": [], "workflows": [], "instructions": [
+            {"n": 1, "text": "Aucune tâche de code GDScript n'est livrée sans analyse Godot avant de soumettre une merge request.", "active": True},
+            {"n": 2, "text": "Aucune tâche de code GDScript n'est livrée sans une analyse Godot avant de soumettre sa merge request.", "active": True},
+            {"n": 3, "text": "Utilise `notify` puis `finish`, jamais `lancer_agent` ni `godot-check`.", "active": True},
+            {"n": 4, "text": "Aucune tâche de code GDScript n'est livrée sans analyse Godot avant de soumettre une merge request.", "active": False}]}
+        out = prules.lint(p, engine.known_actions())
+        texts = [(i["where"], i["text"]) for i in out]
+        self.assertTrue(any(w == "Instruction n°1" and "Instruction n°2" in t for w, t in texts))
+        self.assertFalse(any("Instruction n°4" in w or "Instruction n°4" in t for w, t in texts))                # une instruction inactive n'est pas comparée
+        refs = [t for w, t in texts if w == "Instruction n°3"]
+        self.assertEqual(len(refs), 1)
+        self.assertIn("lancer_agent", refs[0])                                                                    # notify et finish existent ; godot-check est un outil (kebab-case)
+        self.assertFalse([i for i in prules.lint(p) if "n'est pas une action" in i["text"]])                       # sans liste des actions : pas de contrôle de référence
+
+    # -- bugs
+    def bug(self, **x):
+        n, back = self.act("a1", do="bug", **x)
+        p = proj()
+        found = [b["d"] for b in p["bugs"] if b["t"] == x.get("title")] or [d["payload"]["desc"] for d in p.get("decisions", []) if d["kind"] == "bug"]
+        return n + back, (found or [""])[-1]
+
+    def test_bug_trop_vague_refuse_et_champs_assembles(self):
+        msg, _ = self.bug(title="Erreur input_manager.md", desc="ça plante")
+        self.assertIn("pas assez précis", msg)
+        self.assertEqual([b["t"] for b in proj()["bugs"]], ["Plantage"])
+        msg, desc = self.bug(title="Cast invalide", file="scripts/rendu/socle_visuel.gd:206", steps="Lancer SocleVisuel.tscn", expected="La scène se charge", actual="Erreur de typage", version="Godot 4.7.2")
+        self.assertNotIn("pas assez précis", msg)
+        for frag in ("Fichier / ligne : scripts/rendu/socle_visuel.gd:206", "Pour reproduire : Lancer SocleVisuel.tscn", "Attendu : La scène se charge", "Obtenu : Erreur de typage", "Version / environnement : Godot 4.7.2"):
+            self.assertIn(frag, desc)
+        msg, desc = self.bug(title="Bug décrit en prose", desc="Au chargement de la scène du personnage, le script du mannequin lève une erreur de typage sur le nœud racine.")
+        self.assertNotIn("pas assez précis", msg)                                                                  # description étoffée : acceptée sans champs
+
+    def test_statut_non_reproductible_exige_une_note(self):
+        self.assertIn("non reproductible", rights.BUG_STATUS)
+        self.assertIn("refusé", self.act("a1", do="bug_status", id="b1", status="non reproductible")[1])
+        n, back = self.act("a1", do="bug_status", id="b1", status="non reproductible", note="Lancé 3 fois sur develop avec Godot 4.7.2 : aucune erreur.")
+        b = proj()["bugs"][0]
+        self.assertEqual(b["status"], "non reproductible")
+        self.assertIn("Non reproductible (Alice) : Lancé 3 fois", b["d"])
+        engine.auto_work("u", "p1")
+        self.assertEqual(len(proj()["tasks"]), 1)                                                                  # un bug non reproductible ne reçoit pas de tâche de correction
 
 
 if __name__ == "__main__":

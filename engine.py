@@ -109,9 +109,9 @@ ACTION_LINES = [
     '{"do":"relaunch","task":"<id>","note":"<consigne>"} : (agent principal) relancer l’agent d’une tâche bloquée',
     '{"do":"module","name":"...","desc":"...","why":"..."} : créer un module (selon tes droits)',
     '{"do":"link_modules","kind":"task|bug","id":"<id>","modules":["<module>"]} : rattacher une tâche ou un bug à des modules (liste vide = global)',
-    '{"do":"bug","title":"...","desc":"...","sev":"mineur|majeur|critique","modules":["<module>"]} : déclarer un bug (selon tes droits)',
+    '{"do":"bug","title":"...","desc":"...","file":"<fichier:ligne>","steps":"<étapes pour reproduire>","expected":"<attendu>","actual":"<obtenu>","version":"<version de l’outil>","sev":"mineur|majeur|critique","modules":["<module>"]} : déclarer un bug reproductible (selon tes droits) : fichier ou étapes obligatoires, sinon description détaillée'
     '{"do":"bug_fix","bug":"<id>","title":"...","desc":"...","assignee":"<prénom>"} : créer une sous-tâche de correction d’un bug',
-    '{"do":"bug_status","id":"<id>","status":"en correction|corrigé|vérifié|rouvert"} : faire évoluer un bug (vérifié/rouvert : droit de vérification)',
+    '{"do":"bug_status","id":"<id>","status":"en correction|corrigé|vérifié|rouvert|non reproductible","note":"<obligatoire pour non reproductible : ce que tu as essayé>"} : faire évoluer un bug (vérifié/rouvert : droit de vérification)',
     '{"do":"ask_user","question":"...","options":["A","B"],"recommendation":"...","impact":"...","structural":true,"task":"<id de la tâche bloquée, ou vide>","replaces":[<n° des décisions en attente auxquelles cette question répond aussi>]} : poser une question à l’utilisateur (ambiguïté, décision structurante) ; si elle répond aussi à une question déjà en attente, indique son numéro dans replaces : l’ancienne est annulée et remplacée',
     '{"do":"instruction","text":"...","scope":"global|role:<rôle>|agent:<prénom>|module:<module>","subject":"<sujet facultatif>"} : (agent principal) enregistrer une nouvelle instruction de l’utilisateur ; subject (langue, ambiguite, interruption, coordination, fichier_contexte, fichiers) fait remplacer la règle par défaut correspondante',
     '{"do":"instr_rewrite","items":[...],"obsolete":[...]} : (uniquement lors d’une consolidation demandée par l’application) liste consolidée des instructions',
@@ -929,6 +929,20 @@ def propose(u, pid, a, kind, data):
     return mp(u, pid, f)
 
 
+BUG_FIELDS = (("file", "Fichier / ligne"), ("steps", "Pour reproduire"), ("expected", "Attendu"), ("actual", "Obtenu"), ("version", "Version / environnement"))
+
+
+def bug_desc(x):
+    """(description, refus) d'un bug déclaré par un agent : les champs structurés (file, steps, expected, actual, version) sont assemblés dans la description ;
+    un bug sans fichier, sans étapes et sans description étoffée est refusé : il ne serait pas reproductible (ex. un titre pointant vers un fichier qui n'existe pas)."""
+    parts = [str(x.get("desc") or "").strip()] + ["%s : %s" % (lab, str(x.get(k)).strip()) for k, lab in BUG_FIELDS if str(x.get(k) or "").strip()]
+    desc = "\n".join(s for s in parts if s)
+    if not (str(x.get("file") or "").strip() or str(x.get("steps") or "").strip()) and len(desc) < 60:
+        return desc, ("Bug refusé : pas assez précis pour être reproduit. Indique le fichier et la ligne (« file »), les étapes pour reproduire (« steps »), "
+                      "le résultat attendu et obtenu (« expected », « actual ») et la version de l'outil (« version »), ou une description détaillée.")
+    return desc, None
+
+
 def dup_guard(p, kind, data, distinct=""):
     """Refus (texte pour l'agent) quand l'élément proposé existe déjà : module de même nom ; tâche ouverte au titre très proche (sauf si l'agent justifie en quoi elle diffère
     avec « distinct »). Évite les modules refusés à l'acceptation et les tâches en double qui se multiplient quand l'une reste à l'abandon."""
@@ -1147,6 +1161,10 @@ def do_act(u, pid, aid, x, depth, ctx=None):
                 return refuse(dup)
             return gate(u, pid, p, a, "module", "module", {"name": x.get("name", ""), "desc": x.get("desc", ""), "why": str(x.get("why", ""))}, ctx)
         if kind == "bug":
+            desc, why_not = bug_desc(x)
+            if why_not and a.get("mode") != "manual":
+                return refuse(why_not)
+            x = dict(x, desc=desc)
             return gate(u, pid, p, a, "bug", "bug", {"title": x.get("title", ""), "desc": x.get("desc", ""), "sev": x.get("sev"),
                                                      "modules": mod_ids(p, x.get("modules")), "why": str(x.get("why", ""))}, ctx)
         if kind == "bug_fix":
@@ -1163,8 +1181,10 @@ def do_act(u, pid, aid, x, depth, ctx=None):
                 by_id(pp["bugs"], x["bug"])["t"])), None
         if kind == "bug_status":
             st = x.get("status")
-            if st not in ("en correction", "corrigé", "vérifié", "rouvert"):
+            if st not in ("en correction", "corrigé", "vérifié", "rouvert", "non reproductible"):
                 return refuse("Statut de bug invalide : %s." % st)
+            if st == "non reproductible" and len(str(x.get("note") or "").strip()) < 20:
+                return refuse("Statut « non reproductible » refusé : indique dans « note » ce que tu as essayé (fichier, étapes, version) et ce que tu as obtenu.")
             if lv("bug_verify" if st in ("vérifié", "rouvert") else "bug_update") == rights.NO:
                 return refuse("Changement de statut de bug refusé pour ton rôle (%s)." % st)
 
@@ -1173,6 +1193,8 @@ def do_act(u, pid, aid, x, depth, ctx=None):
                 if not b:
                     return None
                 b["status"] = st
+                if st == "non reproductible":
+                    b["d"] = (b.get("d", "") + "\nNon reproductible (%s) : %s" % (a["name"], str(x.get("note")).strip()[:500])).strip()
                 return "Bug « %s » : %s." % (b["t"], st)
             r = mp(u, pid, f)
             return refuse("Bug introuvable : %s." % x.get("id")) if r is None else (r, None)
@@ -1462,7 +1484,9 @@ def decide(u, pid, did, decision, note="", fields=None, answer=""):
         elif d.get("mr_review"):                              # validation de merge request par l'utilisateur
             log(u, pid, "Système", "Vous", apply_mr_review(u, pid, d["mr_review"], "Vous", "approved" if ans == opts[0] else "rejected", nt if ans == opts[0] else (nt or "Refusée par l’utilisateur")))
         elif d.get("escalation"):                             # décision sur une tâche bloquée
-            if len(opts) > 2 and ans == opts[1]:
+            if len(opts) > 3 and ans == opts[3]:              # « Valider la tâche telle quelle » : l'utilisateur tranche contre les refus du vérificateur
+                log(u, pid, "Système", "Vous", apply_review(u, pid, tid, "Vous", "accepted", nt or "Validée par l’utilisateur malgré les refus du vérificateur."))
+            elif len(opts) > 2 and ans == opts[1]:
                 mp(u, pid, lambda pp: by_id(pp["tasks"], tid).__setitem__("status", "en attente"))
             elif len(opts) > 2 and ans == opts[2]:
                 mp(u, pid, lambda pp: by_id(pp["tasks"], tid).update(status="terminée", abandoned=True, result="Abandonnée sur décision de l’utilisateur." + (" " + nt if nt else "")))
@@ -3459,7 +3483,7 @@ def task_resubmit(u, pid, tid, a, st, msg, max_tries=3):
     return bool(r)
 
 
-def add_escalation(pp, t, reason, review=False):
+def add_escalation(pp, t, reason, review=False, validate=False):
     """Question à l'utilisateur : tâche bloquée (relancer / pause / abandonner) ou validation de fin de tâche."""
     ag = by_id(pp["agents"], t.get("who")) or {}
     d = {"id": uid(), "n": rights.next_seq(pp), "kind": "question", "by": ag.get("id", ""), "byName": "Suivi", "d": now(),
@@ -3468,9 +3492,11 @@ def add_escalation(pp, t, reason, review=False):
         d.update(question="La tâche « %s » (%s) est soumise à vérification et aucun agent ne peut la vérifier. %s Le travail demandé est-il vraiment fait ?" % (
             t["title"], ag.get("name", "?"), reason), options=["Oui, la valider", "Non, à refaire"], review=t["id"])
     else:
-        d.update(question="La tâche « %s » (%s) est bloquée : %s Que faites-vous ?" % (t["title"], ag.get("name", "?"), reason),
-                 options=["Relancer la tâche", "Mettre en pause (je m’en occupe)", "Abandonner la tâche"], escalation=True)
-        d["recommendation"] = "Relancer la tâche"
+        n = t["esc_n"] = t.get("esc_n", 0) + 1               # combien de fois cette tâche vous a déjà été soumise : au-delà de la 2e, relancer ne règle rien
+        opts = ["Relancer la tâche", "Mettre en pause (je m’en occupe)", "Abandonner la tâche"] + (["Valider la tâche telle quelle"] if validate else [])
+        extra = (" C'est la %d-ème fois que cette tâche vous est soumise : si le travail livré vous convient, validez-la ; sinon précisez ce qui manque dans votre réponse." % n) if validate and n >= 2 else ""
+        d.update(question="La tâche « %s » (%s) est bloquée : %s%s Que faites-vous ?" % (t["title"], ag.get("name", "?"), reason, extra), options=opts, escalation=True)
+        d["recommendation"] = "Valider la tâche telle quelle" if validate and n >= 2 else "Relancer la tâche"
         t["blocked"], t["status"] = d["id"], "en attente"
     t["touched"] = time.time()
     add_decision(pp, d)
@@ -3486,14 +3512,15 @@ def apply_review(u, pid, tid, by, verdict, comment):
         t["touched"] = time.time()
         if verdict == "accepted":
             t.update(status="terminée", reviewed={"by": by, "d": now(), "note": comment})
-            for k in ("review_note", "reviews", "relaunch_n", "fail", "retries", "review_fail", "review_asked", "review_err", "auto_n", "auto_escalated", "resume", "submit_fail", "interrupted", "resume_n"):
+            for k in ("review_note", "reviews", "relaunch_n", "fail", "retries", "review_fail", "review_asked", "review_err", "auto_n", "auto_escalated", "resume", "submit_fail", "interrupted", "resume_n", "esc_n", "blocked"):
                 t.pop(k, None)
             b = rights.on_task_done(pp, t)
             return "Tâche « %s » vérifiée par %s : terminée.%s" % (t["title"], by, (" Bug « %s » corrigé : à vérifier par le QA." % b["t"]) if b else ""), False
         n = t.get("reviews", 0) + 1
         t["reviews"], t["review_note"] = n, comment
         if n >= MAX_REVIEWS:
-            add_escalation(pp, t, "son travail a été refusé %d fois à la vérification (dernier motif : %s)." % (n, comment))
+            add_escalation(pp, t, "son travail a été refusé %d fois à la vérification.\n— Dernier motif du vérificateur : %s\n— Compte rendu de l'agent : %s\n" % (
+                n, str(comment)[:400], str(t.get("result") or "aucun")[:300]), validate=True)
             return "Tâche « %s » refusée %d fois à la vérification : question transmise à l’utilisateur." % (t["title"], n), False
         t["status"] = "à faire"
         return "Tâche « %s » refusée à la vérification par %s : %s" % (t["title"], by, comment), True
@@ -3655,13 +3682,18 @@ def review_task(u, pid, tid):
 
 
 # ---------------------------------------------------------------- règles du projet, communication, workflows
+def known_actions():
+    """Noms de toutes les actions de l'application (pour le contrôle des références dans les règles et instructions)."""
+    return {_aname(l) for l in ACTION_LINES} | set(ACTIONS_ALWAYS) | set(ACTIONS_HIDDEN if "ACTIONS_HIDDEN" in globals() else ())
+
+
 def rules_changed(u, pid):
     """Les règles ont été modifiées : elles sont communiquées aux agents concernés (message, nouveautés du prompt, fichier de contexte),
     puis le contrôle de cohérence est relancé."""
     p = snap(u, pid)
     new = prules.snapshot(p)
     entries = prules.diff(p.get("rules_snap"), new)
-    lint = prules.lint(p)
+    lint = prules.lint(p, known_actions())
 
     def f(pp):
         for e in entries:
@@ -3683,7 +3715,7 @@ def rules_changed(u, pid):
 
 def rules_check(u, pid):
     """Contrôle de cohérence à la demande (sans communication aux agents)."""
-    lint = prules.lint(snap(u, pid))
+    lint = prules.lint(snap(u, pid), known_actions())
     mp(u, pid, lambda pp: pp.setdefault("rules_report", {}).update(static=lint, ts=now()))
     rules_analysis(u, pid, force=True)
 
