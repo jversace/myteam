@@ -215,8 +215,8 @@ def _valid_time(s):
     return bool(m) and int(m.group(1)) < 24 and int(m.group(2)) < 60
 
 
-def lint(p):
-    """Contrôle déterministe de cohérence : [{level: erreur|avertissement|info, where, text}]."""
+def lint(p, known=None):
+    """Contrôle déterministe de cohérence : [{level: erreur|avertissement|info, where, text}]. `known` : noms des actions de l'application (références inconnues repérées)."""
     out = []
     add = lambda lvl, where, text: out.append({"level": lvl, "where": where, "text": text})
     agents, wfs = p.get("agents", []), p.get("workflows", [])
@@ -336,6 +336,33 @@ def lint(p):
                 ag.get("name", "?"), cs[0]["scope"], cs[0]["text"][:80], " ; ".join("[%s] « %s »" % (c["scope"], c["text"][:60]) for c in cs[1:])))
     if agents and not (p.get("rules") or "").strip():
         add("info", "Règles globales", "Aucune règle globale n’est définie (seules les règles intégrées s’appliquent).")
+    out += lint_texts(p, known)
+    return out
+
+
+def _words(s):
+    return set(re.findall(r"\w{4,}", norm(s)))
+
+
+def lint_texts(p, known=None):
+    """Instructions actives et règles globales : quasi-doublons (mots communs ≥ 70 %) et références à des actions inexistantes (`mot_en_snake_case` entre apostrophes inverses).
+    Texte sans IA : ce que le code sait trancher ; les contradictions de sens restent à l'analyse IA."""
+    out = []
+    items = [("Instruction n°%s" % i.get("n", "?"), i.get("text", "")) for i in p.get("instructions", []) if i.get("active", True)]
+    items += [("Règle globale « %s… »" % ln[:30], ln) for ln in str(p.get("rules") or "").splitlines() if len(ln.strip()) > 20]
+    ws = [(w, t, _words(t)) for w, t in items]
+    seen = 0
+    for i in range(len(ws)):
+        for j in range(i + 1, len(ws)):
+            a, b = ws[i][2], ws[j][2]
+            if len(a) >= 6 and len(b) >= 6 and len(a & b) / len(a | b) >= 0.7 and seen < 6:
+                seen += 1
+                out.append({"level": "info", "where": ws[i][0], "text": "Dit presque la même chose que %s : supprimez ou fusionnez les deux (chaque doublon est envoyé à tous les agents à chaque appel)." % ws[j][0]})
+    if known:
+        for w, t in items:
+            for tok in sorted(set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", t))):
+                if tok not in known:
+                    out.append({"level": "info", "where": w, "text": "« %s » n'est pas une action de l'application (vérifiez le nom ; ignorez ce message s'il s'agit d'un nom de code)." % tok})
     return out
 
 

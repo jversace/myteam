@@ -13,7 +13,7 @@ CAPS = ["subtask", "task_top", "module", "bug", "bug_update", "bug_verify", "mr_
 FREE, APPROVE, NO = "free", "approve", "no"
 MAX_TASK_DEPTH = 4
 STATUS = ("à faire", "en cours", "en attente", "à vérifier", "terminée")
-BUG_STATUS = ("ouvert", "en correction", "corrigé", "vérifié", "rouvert")
+BUG_STATUS = ("ouvert", "en correction", "corrigé", "vérifié", "rouvert", "non reproductible")
 BUG_CLOSED = ("vérifié", "résolu")        # « résolu » : ancien statut conservé
 
 BASE_CAPS = _BASE = {"subtask": FREE, "task_top": NO, "module": NO, "bug": FREE, "bug_update": FREE, "bug_verify": NO, "mr_review": NO, "link": FREE, "check": APPROVE, "tool": APPROVE}
