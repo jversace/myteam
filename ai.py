@@ -5,6 +5,7 @@ import re
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import proxy
@@ -39,6 +40,23 @@ NATIVE_TOOL = {"name": "action",
                               "Plusieurs appels dans la même réponse pour les actions indépendantes.",
                "schema": {"type": "object", "properties": {"do": {"type": "string", "description": "nom de l'action, ex. read_file, edit_file, task_status, finish"}},
                           "required": ["do"], "additionalProperties": True}}
+JSON_OFF = {}        # services dont l'API a refusé le mode JSON (response_format) : identifiant -> réponse du fournisseur
+LOCAL_TIMEOUT = 900  # secondes : un modèle local sur CPU peut mettre des minutes à répondre
+
+
+def is_local(s):
+    """Service local : clé API facultative, jamais de proxy, délai long, outils natifs désactivés par défaut (un petit modèle les gère mal).
+    Repéré automatiquement pour une adresse de BOUCLE LOCALE (localhost, 127.x) d'un service de type OpenAI ; pour un serveur d'un autre PC du réseau (Ollama sur un PC
+    à carte graphique), cochez « Service local » dans la fiche du service (champ `local`) : on ne devine pas d'après une adresse privée, qui peut aussi être
+    une passerelle d'entreprise vers un service distant."""
+    if s.get("local"):
+        return True
+    if s.get("kind") == "anthropic":
+        return False
+    host = urllib.parse.urlparse(str(s.get("url") or "")).hostname or ""
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
 NATIVE_OFF = {}      # services dont l'API a refusé les outils : identifiant -> réponse du fournisseur (repli en blocs texte pour la suite du processus)
 TRUNCATED = "\n```action\n{"      # bloc volontairement non refermé : parse_acts le signale à l'agent comme « réponse tronquée »
 
@@ -49,7 +67,7 @@ def service_key(s):
 
 def native_ok(s):
     """Les outils natifs sont proposés sauf si le service les désactive (`tools_native` = off) ou si son API les a déjà refusés."""
-    return bool(s) and (s.get("tools_native") or "auto") != "off" and service_key(s) not in NATIVE_OFF
+    return bool(s) and (s.get("tools_native") or ("off" if is_local(s) else "auto")) != "off" and service_key(s) not in NATIVE_OFF
 
 
 def tool_block(args):
@@ -65,12 +83,12 @@ def tool_block(args):
 NET_RETRIES, NET_BACKOFF = 2, (2, 6)     # coupures réseau (connexion fermée sans réponse, délai dépassé…) : nouvelles tentatives avant d'abandonner
 
 
-def _post(req, direct=False):
+def _post(req, direct=False, timeout=300):
     """Envoie la requête ; en cas de coupure réseau (RemoteDisconnected, reset, délai dépassé, hôte injoignable), réessaie après une courte attente.
     Les erreurs HTTP (quota, 4xx/5xx) ne sont jamais rejouées ici : elles sont traitées par l'appelant."""
     for n in range(NET_RETRIES + 1):
         try:
-            with proxy.urlopen(req, timeout=300, direct=direct) as r:
+            with proxy.urlopen(req, timeout=timeout, direct=direct) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
             x = proxy.explain(e, "le service IA")
@@ -87,9 +105,9 @@ def _post(req, direct=False):
             time.sleep(NET_BACKOFF[min(n, len(NET_BACKOFF) - 1)])
 
 
-def call_ai(s, system, messages, max_tokens=8192, native=True):
+def call_ai(s, system, messages, max_tokens=8192, native=True, json_mode=False):
     key, url, model = s.get("apiKey", ""), s.get("url", "").rstrip("/"), s.get("model", "")
-    if not key:
+    if not key and not is_local(s):
         raise Err(400, "Clé API manquante pour le service « %s » : ouvrez l’onglet Services IA et cliquez sur « Configurer la clé »" % s.get("name", "?"))
     anth = s.get("kind") == "anthropic"
     tools = getattr(system, "tools", ()) if native and native_ok(s) else ()
@@ -109,17 +127,22 @@ def call_ai(s, system, messages, max_tokens=8192, native=True):
             body["tool_choice"] = {"type": "auto"}
     else:
         u = url + "/chat/completions"
-        hd = {"Authorization": "Bearer " + key}
+        hd = {"Authorization": "Bearer " + key} if key else {}
         body = {"model": model, "messages": [{"role": "system", "content": system}] + messages}
+        if json_mode and service_key(s) not in JSON_OFF:
+            body["response_format"] = {"type": "json_object"}      # sortie JSON garantie par le serveur (Ollama, OpenAI, vLLM…) ; repli automatique s'il le refuse
         if tools:
             body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["schema"]}} for t in tools]
             body["tool_choice"] = "auto"
     hd.update({"Content-Type": "application/json", "User-Agent": "myteam/1.0"})
     req = urllib.request.Request(u, json.dumps(body).encode(), hd, method="POST")
     try:
-        res = _post(req, direct=s.get("proxy") == "direct")
+        res = _post(req, direct=s.get("proxy") == "direct" or is_local(s), timeout=int(s.get("timeout") or (LOCAL_TIMEOUT if is_local(s) else 300)))
     except urllib.error.HTTPError as e:
         txt = e.read().decode(errors="replace")[:400]
+        if json_mode and "response_format" in body and e.code in (400, 422) and re.search(r"response_format|json", txt, re.I):
+            JSON_OFF[service_key(s)] = txt[:200]
+            return call_ai(s, system, messages, max_tokens, native, json_mode)
         if tools and e.code in (400, 422) and re.search(r"tool|function", txt, re.I):
             NATIVE_OFF[service_key(s)] = txt[:200]     # ce service n'accepte pas les outils : repli en blocs texte, sans bruit
             return call_ai(s, system, messages, max_tokens, native=False)

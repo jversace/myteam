@@ -237,7 +237,7 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 os.environ["APM_GITHUB_API"] = "http://127.0.0.1:%d" % srv.server_port
 os.environ["APM_DATA"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import ai, engine, github, perimeter, rights, store  # noqa: E402
+import ai, engine, github, ollama, perimeter, rights, store, utility  # noqa: E402
 import project_rules as prules  # noqa: E402
 import project_rules as prules  # noqa: E402
 from ai import Reply  # noqa: E402
@@ -2919,7 +2919,7 @@ class P0Fiabilite(unittest.TestCase):
             calls = [{"id": "c1", "type": "function", "function": {"name": "action", "arguments": json.dumps({"do": "list_files", "path": ""})}},
                      {"id": "c2", "type": "function", "function": {"name": "action", "arguments": "{pas du json"}}]
             return 200, {"choices": [{"message": {"content": None, "tool_calls": calls}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 5, "completion_tokens": 3}}
-        r = ai.call_ai({"apiKey": "k", "url": self.serveur(h), "kind": "openai", "model": "m", "id": "so"}, self.sys_natif(), [{"role": "user", "content": "x"}])
+        r = ai.call_ai({"apiKey": "k", "url": self.serveur(h), "kind": "openai", "model": "m", "id": "so", "tools_native": "on"}, self.sys_natif(), [{"role": "user", "content": "x"}])
         self.assertEqual(got[0]["tools"][0]["function"]["name"], "action")
         self.assertEqual(got[0]["tool_choice"], "auto")
         clean, acts, errs = engine.parse_acts(r)
@@ -2942,7 +2942,7 @@ class P0Fiabilite(unittest.TestCase):
             if "tools" in body:
                 return 400, {"error": {"message": "tools is not supported by this model"}}
             return 200, {"choices": [{"message": {"content": "ok texte"}}], "usage": {}}
-        sv = {"apiKey": "k", "url": self.serveur(h), "kind": "openai", "model": "m", "id": "sx"}
+        sv = {"apiKey": "k", "url": self.serveur(h), "kind": "openai", "model": "m", "id": "sx", "tools_native": "on"}
         self.assertEqual(str(ai.call_ai(sv, self.sys_natif(), [{"role": "user", "content": "x"}])), "ok texte")
         self.assertIn("sx", ai.NATIVE_OFF)
         ai.call_ai(sv, self.sys_natif(), [{"role": "user", "content": "x"}])
@@ -3688,6 +3688,289 @@ class P14Qualite(unittest.TestCase):
         self.assertIn("Non reproductible (Alice) : Lancé 3 fois", b["d"])
         engine.auto_work("u", "p1")
         self.assertEqual(len(proj()["tasks"]), 1)                                                                  # un bug non reproductible ne reçoit pas de tâche de correction
+
+
+class FakeLocal:
+    """Faux serveur local : API d'Ollama (/api/*) et compatible OpenAI (/v1/chat/completions) sur 127.0.0.1."""
+    def __init__(self, reject_from=False):
+        self.models, self.requests, self.replies, self.pull_error = [], [], [], ""
+        self.reject_from = reject_from
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def send(self, code, obj):
+                b = json.dumps(obj).encode()
+                self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+            def do_GET(self):
+                if self.path == "/api/version":
+                    return self.send(200, {"version": "0.9.9"})
+                if self.path == "/api/tags":
+                    return self.send(200, {"models": [{"name": n, "size": 2500000000, "details": {"parameter_size": "3.8B", "quantization_level": "Q4_K_M"}} for n in outer.models]})
+                self.send(404, {})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+                outer.requests.append((self.path, body, dict(self.headers)))
+                if self.path == "/api/pull":
+                    lines = [{"status": "pulling manifest"}, {"status": "pulling abc", "total": 100, "completed": 50}]
+                    lines.append({"error": outer.pull_error} if outer.pull_error else {"status": "success"})
+                    if not outer.pull_error:
+                        outer.models.append(body["model"] + ("" if ":" in body["model"] else ":latest"))
+                    data = ("\n".join(json.dumps(x) for x in lines) + "\n").encode()
+                    self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+                    return
+                if self.path == "/api/create":
+                    if outer.reject_from and "from" in body:
+                        return self.send(400, {"error": "unknown field from"})
+                    outer.models.append((body.get("model") or body.get("name")) + ":latest")
+                    return self.send(200, {"status": "success"})
+                if self.path == "/v1/chat/completions":
+                    rep = outer.replies.pop(0) if outer.replies else "{}"
+                    if isinstance(rep, tuple):
+                        return self.send(rep[0], rep[1])
+                    return self.send(200, {"choices": [{"message": {"content": rep}}], "usage": {"prompt_tokens": 120, "completion_tokens": 30}})
+                self.send(404, {})
+        self.sv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.sv.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d" % self.sv.server_port
+
+    def close(self):
+        self.sv.shutdown()
+
+
+class P15Local(unittest.TestCase):
+    """V1.15.0 — services locaux (Ollama et compatibles), modèle dédié aux analyses, panneau Modèles locaux."""
+    def setUp(self):
+        reset()
+        self.fl = FakeLocal()
+        self.addCleanup(self.fl.close)
+        ai.JSON_OFF.clear()
+        ai.NATIVE_OFF.clear()
+
+    def svc(self, **kw):
+        return {**{"id": "sl", "name": "Local test", "kind": "openai", "url": self.fl.url + "/v1", "model": "phi4-mini", "apiKey": ""}, **kw}
+
+    # -- ai.py : service local
+    def test_service_local_reconnu_cle_facultative_et_outils_coupes(self):
+        self.assertTrue(all(ai.is_local({"kind": "openai", "url": u}) for u in ("http://localhost:11434/v1", "http://127.0.0.1:1234/v1")))
+        self.assertTrue(ai.is_local({"url": "http://192.168.1.20:11434/v1", "local": "yes"}))                  # Ollama sur un autre PC : à cocher dans la fiche du service
+        self.assertFalse(ai.is_local({"kind": "openai", "url": "http://192.168.1.20:11434/v1"}))              # une adresse privée peut être une passerelle d'entreprise : pas de supposition
+        self.assertFalse(ai.is_local({"kind": "anthropic", "url": "http://localhost:8080"}))
+        self.assertFalse(ai.is_local({"url": "https://api.deepseek.com"}))
+        self.assertFalse(ai.native_ok({"kind": "openai", "url": "http://localhost:11434/v1", "id": "a"}))      # petit modèle : appels d'outils natifs coupés par défaut
+        self.assertTrue(ai.native_ok({"kind": "openai", "url": "http://localhost:11434/v1", "id": "a", "tools_native": "on"}))
+        self.assertTrue(ai.native_ok({"url": "https://api.x.com/v1", "id": "b"}))
+        with self.assertRaises(store.Err):
+            ai.call_ai({"url": "https://api.x.com/v1", "kind": "openai", "model": "m"}, "s", [{"role": "user", "content": "x"}])              # distant : clé obligatoire
+        self.fl.replies.append("bonjour")
+        r = ai.call_ai(self.svc(), "s", [{"role": "user", "content": "x"}])                                      # local : pas de clé
+        self.assertEqual(str(r), "bonjour")
+        self.assertNotIn("Authorization", self.fl.requests[-1][2])
+        self.assertEqual(self.fl.requests[-1][1]["model"], "phi4-mini")
+
+    def test_delai_long_pour_un_service_local(self):
+        seen = []
+
+        def post(req, direct=False, timeout=300):
+            seen.append((direct, timeout))
+            return {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+        with mock.patch.object(ai, "_post", post):
+            ai.call_ai(self.svc(), "s", [{"role": "user", "content": "x"}])
+            ai.call_ai(self.svc(timeout=42), "s", [{"role": "user", "content": "x"}])
+            ai.call_ai({"kind": "openai", "url": "https://api.x.com/v1", "apiKey": "k", "model": "m"}, "s", [{"role": "user", "content": "x"}])
+        self.assertEqual(seen, [(True, ai.LOCAL_TIMEOUT), (True, 42), (False, 300)])
+
+    def test_mode_json_et_repli_si_le_serveur_le_refuse(self):
+        self.fl.replies.append("{}")
+        ai.call_ai(self.svc(), "s", [{"role": "user", "content": "x"}], json_mode=True)
+        self.assertEqual(self.fl.requests[-1][1]["response_format"], {"type": "json_object"})
+        self.fl.replies[:] = [(400, {"error": "response_format json_object is not supported"}), "{}"]
+        r = ai.call_ai(self.svc(id="sj"), "s", [{"role": "user", "content": "x"}], json_mode=True)
+        self.assertEqual(str(r), "{}")
+        self.assertIn("sj", ai.JSON_OFF)
+        self.fl.replies.append("{}")
+        ai.call_ai(self.svc(id="sj"), "s", [{"role": "user", "content": "x"}], json_mode=True)
+        self.assertNotIn("response_format", self.fl.requests[-1][1])                                                # mémorisé : plus jamais demandé à ce service
+
+    # -- utility.py
+    def test_extraction_du_json(self):
+        x = utility.extract_json
+        self.assertEqual(x('{"a": [1]}'), {"a": [1]})
+        self.assertEqual(x('```json\n{"a": [1]}\n```'), {"a": [1]})
+        self.assertEqual(x('Voici le résultat : {"a": [1]} Bonne journée.'), {"a": [1]})
+        self.assertEqual(x('<think>je réfléchis {pas json}</think>{"a": []}'), {"a": []})
+        self.assertEqual(x('{"a": "ligne 1\nligne 2"}'), {"a": "ligne 1\nligne 2"})
+        self.assertIsNone(x("aucun json ici"))
+        self.assertIsNone(x("[1, 2]"))
+
+    def test_run_json_reprend_une_fois_puis_echoue_clairement(self):
+        self.fl.replies[:] = ["je ne sais pas", '{"issues": []}']
+        d, usage = utility.run_json(self.svc(), "analyse", "issues")
+        self.assertEqual(d, {"issues": []})
+        self.assertEqual(usage, {"in": 240, "out": 60})
+        self.assertIn("[Correction]", self.fl.requests[-1][1]["messages"][-1]["content"])
+        self.assertIn("ce n'est pas un objet JSON", self.fl.requests[-1][1]["messages"][-1]["content"])
+        self.fl.replies[:] = ['{"autre": 1}', '{"autre": 2}']
+        with self.assertRaises(store.Err) as c:
+            utility.run_json(self.svc(), "analyse", "issues")
+        self.assertIn("« issues » (liste) est absent", c.exception.msg)
+
+    def test_reglages_du_modele_dedie(self):
+        st = {"services": [self.svc()], "settings": {"utility": {"rules_check": "sl", "consolidate": "inconnu"}}}
+        self.assertEqual(utility.service_for(st, "rules_check")["id"], "sl")
+        self.assertIsNone(utility.service_for(st, "consolidate"))                                               # service supprimé : retour au comportement par défaut
+        self.assertIsNone(utility.service_for(st, "assistant"))
+        self.assertTrue(utility.fallback(st))
+        st["settings"]["utility_fallback"] = False
+        self.assertFalse(utility.fallback(st))
+
+    # -- ollama.py
+    def test_detection_modeles_et_erreur_claire(self):
+        self.fl.models[:] = ["phi4-mini:latest"]
+        d = ollama.detect(self.fl.url + "/v1")                                                                  # l'adresse du service (/v1) est acceptée
+        self.assertEqual((d["ok"], d["version"], d["url"], d["models"]), (True, "0.9.9", self.fl.url, [{"name": "phi4-mini:latest", "size_gb": 2.5, "params": "3.8B", "quant": "Q4_K_M"}]))
+        self.assertTrue(ollama.has_model(d["models"], "phi4-mini") and not ollama.has_model(d["models"], "phi4"))
+        with self.assertRaises(store.Err) as c:
+            ollama.detect("http://127.0.0.1:1")
+        self.assertIn("injoignable", c.exception.msg)
+        self.assertIn("https://ollama.com/download", c.exception.msg)
+
+    def wait(self, pid):
+        for _ in range(100):
+            st = ollama.install_status(self.fl.url, pid)
+            if st.get("done"):
+                return st
+            time.sleep(0.05)
+        self.fail("installation non terminée")
+
+    def test_installation_telecharge_puis_cree_le_modele_a_contexte_long(self):
+        ollama.start_install(self.fl.url, "light")
+        st = self.wait("light")
+        self.assertEqual((st["error"], st["phase"], st["model"]), ("", "done", "myteam-phi4-mini-16k"))
+        paths = [(p, b) for p, b, _ in self.fl.requests]
+        self.assertEqual(paths[0][0], "/api/pull")
+        self.assertEqual(paths[0][1]["model"], "phi4-mini")
+        create = next(b for p, b in paths if p == "/api/create")
+        self.assertEqual((create["model"], create["from"], create["parameters"]), ("myteam-phi4-mini-16k", "phi4-mini", {"num_ctx": 16384}))
+        self.assertIn("myteam-phi4-mini-16k:latest", [m["name"] for m in ollama.models(self.fl.url)])
+
+    def test_installation_saute_le_telechargement_si_le_modele_est_deja_la(self):
+        self.fl.models[:] = ["phi4-mini:latest"]
+        ollama.start_install(self.fl.url, "light")
+        self.wait("light")
+        self.assertNotIn("/api/pull", [p for p, _, _ in self.fl.requests])
+
+    def test_installation_ancienne_api_et_echec_de_telechargement(self):
+        self.fl.reject_from = True                                                                              # Ollama ancien : champ « from » refusé
+        ollama.start_install(self.fl.url, "standard")
+        st = self.wait("standard")
+        self.assertEqual(st["error"], "")
+        create = [b for p, b, _ in self.fl.requests if p == "/api/create"][-1]
+        self.assertIn("PARAMETER num_ctx 16384", create["modelfile"])
+        self.fl.pull_error = "espace disque insuffisant"
+        ollama.start_install(self.fl.url, "comfort")
+        st = self.wait("comfort")
+        self.assertIn("espace disque insuffisant", st["error"])
+
+    def test_materiel_et_preset_conseille(self):
+        hw = ollama.hardware()
+        self.assertEqual(set(hw), {"ram_gb", "gpu", "vram_gb"})
+        r = ollama.recommend
+        self.assertEqual((r({"vram_gb": 24}), r({"vram_gb": 8}), r({"vram_gb": 4}), r({"ram_gb": 32}), r({"ram_gb": 8}), r({})), ("comfort", "standard", "light", "standard", "light", "light"))
+
+    def test_fiche_de_service_pour_un_preset(self):
+        e = ollama.service_entry("http://localhost:11434/v1/", ollama.preset("standard"))
+        self.assertEqual((e["url"], e["model"], e["apiKey"], e["tools_native"], e["proxy"], e["pin"], e["local"]), ("http://localhost:11434/v1", "myteam-qwen2.5-7b-16k", "", "off", "direct", "0", True))
+        self.assertTrue(ai.is_local(e))
+        self.assertEqual(ollama.derived_name("phi4", 16384), "myteam-phi4-16k")
+        self.assertIsNone(ollama.preset("inconnu"))
+
+    # -- engine : analyses confiées au modèle dédié
+    def setup_projet(self, **p):
+        st = make_state()
+        pr = st["projects"][0]
+        st["services"].append(self.svc())
+        st["settings"] = {"utility": p.pop("utility", {})}
+        pr.update(p)
+        store.wj(store.state_path("u"), st)
+
+    def test_analyse_des_regles_par_le_modele_dedie_sans_appel_d_agent(self):
+        self.setup_projet(rules="Toute tâche est vérifiée par l'agent principal.\nAucune tâche n'est vérifiée.", utility={"rules_check": "sl"})
+        self.fl.replies.append(json.dumps({"issues": [{"severity": "erreur", "where": "Règles", "text": "Deux règles se contredisent.", "suggestion": "Supprimer la seconde."}]}))
+        with mock.patch.object(engine, "ask", lambda *a, **k: self.fail("aucun agent attendu")), mock.patch.object(engine, "spawn", lambda *a, **k: None):
+            engine.rules_analysis("u", "p1", force=True)
+        rr = proj()["rules_report"]
+        self.assertEqual([(i["level"], i["text"]) for i in rr["ai"]], [("erreur", "Deux règles se contredisent.")])
+        self.assertIn("modèle « Local test » : à confirmer", rr["ai_note"])
+        self.assertEqual(rr["analyzing"], "")
+        self.assertTrue(rr.get("ai_hash"))
+        self.assertEqual(proj()["ledger"][-1]["agent"], "Assistant (Local test)")
+        body = self.fl.requests[-1][1]
+        self.assertEqual([m["role"] for m in body["messages"]], ["system", "user"])
+        self.assertIn("UNIQUEMENT par un objet JSON", body["messages"][0]["content"])
+        self.assertIn("FORMAT DE SORTIE", body["messages"][1]["content"])
+        self.assertLess(len(body["messages"][0]["content"]), 600)                                                  # chemin léger : pas le prompt des agents (15 000 tokens et plus)
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+        self.assertNotIn("tools", body)
+
+    def test_repli_sur_l_agent_si_le_modele_dedie_echoue(self):
+        self.setup_projet(rules="Règle une assez longue pour être analysée.", utility={"rules_check": "sl"})
+        self.fl.replies[:] = ["pas du json", "toujours pas"]
+        asked = []
+        with mock.patch.object(engine, "ask", lambda *a, **k: asked.append(a[3][:20]) or ""), mock.patch.object(engine, "spawn", lambda *a, **k: None):
+            engine.rules_analysis("u", "p1", force=True)
+        self.assertEqual(len(asked), 1)                                                                          # l'agent du projet a pris le relais
+        self.assertTrue(any("Modèle dédié « Local test » indisponible" in x["text"] for x in proj()["log"]))
+
+    def test_sans_repli_l_analyse_s_arrete_avec_un_message(self):
+        self.setup_projet(rules="Règle une assez longue pour être analysée.", utility={"rules_check": "sl"})
+        st = store.load("u")
+        st["settings"]["utility_fallback"] = False
+        store.wj(store.state_path("u"), st)
+        self.fl.replies[:] = ["x", "y"]
+        with mock.patch.object(engine, "ask", lambda *a, **k: self.fail("pas de repli attendu")), mock.patch.object(engine, "spawn", lambda *a, **k: None):
+            engine.rules_analysis("u", "p1", force=True)
+        self.assertIn("Analyse impossible", proj()["rules_report"]["ai_note"])
+
+    def test_aucun_reglage_comportement_par_defaut(self):
+        self.setup_projet(rules="Règle une assez longue pour être analysée.", utility={})
+        asked = []
+        with mock.patch.object(engine, "ask", lambda *a, **k: asked.append(1) or ""), mock.patch.object(engine, "spawn", lambda *a, **k: None):
+            engine.rules_analysis("u", "p1", force=True)
+        self.assertEqual((len(asked), self.fl.requests), (1, []))
+
+    def test_consolidation_par_le_modele_dedie_proposition_puis_application(self):
+        ins = [{"id": "i1", "n": 1, "scope": "global", "text": "Écris les tests avant le code.", "by": "Vous", "d": "x", "active": True},
+               {"id": "i2", "n": 2, "scope": "global", "text": "Les tests passent avant le code.", "by": "Vous", "d": "x", "active": True},
+               {"id": "i3", "n": 3, "scope": "global", "text": "Ancienne décision ponctuelle.", "by": "Vous", "d": "x", "active": True}]
+        self.setup_projet(instructions=ins, utility={"consolidate": "sl"})
+        self.fl.replies.append(json.dumps({"items": [{"text": "Écris les tests avant le code.", "scope": "global", "replaces": [1, 2]}], "obsolete": [3]}))
+        with mock.patch.object(engine, "ask", lambda *a, **k: self.fail("aucun agent attendu")), mock.patch.object(engine, "spawn", lambda *a, **k: None):
+            engine.instr_consolidate("u", "p1")
+        p = proj()
+        self.assertTrue(all(i["active"] for i in p["instructions"]))                                              # rien n'est touché avant validation
+        prop = p["instr_consol"]["proposal"]
+        self.assertEqual((len(prop["items"]), prop["obsolete"], prop["by"]), (1, [3], "Local test"))
+        self.assertIn("à valider", p["instr_consol"]["note"])
+        engine.instr_consol_apply("u", "p1")
+        p = proj()
+        self.assertEqual([(i["n"], i["active"]) for i in p["instructions"][:3]], [(1, False), (2, False), (3, False)])
+        self.assertTrue(any(i["active"] and i["text"] == "Écris les tests avant le code." for i in p["instructions"][3:]))
+        self.assertIsNone(p["instr_consol"]["proposal"])
+
+    def test_consolidation_proposition_ignoree(self):
+        ins = [{"id": "i1", "n": 1, "scope": "global", "text": "Une instruction.", "by": "Vous", "d": "x", "active": True}]
+        self.setup_projet(instructions=ins, utility={"consolidate": "sl"})
+        self.fl.replies.append(json.dumps({"items": [{"text": "Autre", "scope": "global", "replaces": [1]}], "obsolete": []}))
+        with mock.patch.object(engine, "spawn", lambda *a, **k: None):
+            engine.instr_consolidate("u", "p1")
+        engine.instr_consol_discard("u", "p1")
+        p = proj()
+        self.assertEqual((p["instr_consol"]["proposal"], p["instructions"][0]["active"], p["instr_consol"]["note"]), (None, True, "Proposition ignorée."))
 
 
 if __name__ == "__main__":

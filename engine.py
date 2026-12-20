@@ -26,6 +26,7 @@ import rulebook
 import skills
 import ai
 import perimeter
+import utility
 from ai import call_ai, System
 from rights import by_id, mod_ids, now, uid, roles_of
 from store import DATA, Err, load, mutate
@@ -779,7 +780,7 @@ def num(x):
         return 0.0
 
 
-def record_usage(u, pid, aid, svc, usage):
+def record_usage(u, pid, aid, svc, usage, label=None):
     """Comptabilise les tokens d'un appel API et son coût estimé (tarifs saisis dans le service, en $ par million de tokens)."""
     tin, tout = int(usage.get("in") or 0), int(usage.get("out") or 0)
     cr, cw = int(usage.get("cache_read") or 0), int(usage.get("cache_write") or 0)
@@ -801,7 +802,7 @@ def record_usage(u, pid, aid, svc, usage):
         if a:
             bump(a.setdefault("usage", {}))
         led = pp.setdefault("ledger", [])
-        led.append({"d": now(), "agent": a["name"] if a else "?", "model": svc.get("model", ""), "in": tin, "out": tout, "cached": cr, "cost": cost})
+        led.append({"d": now(), "agent": label or (a["name"] if a else "?"), "model": svc.get("model", ""), "in": tin, "out": tout, "cached": cr, "cost": cost})
         del led[:-300]
     mp(u, pid, f)
 
@@ -1551,12 +1552,49 @@ def decide(u, pid, did, decision, note="", fields=None, answer=""):
         ask(u, pid, ag["id"], "L’utilisateur a refusé ta proposition « %s ».%s" % (title, (" Motif : " + note) if note else ""), "Vous")
 
 
+def utility_run(u, pid, task, an, msg, key):
+    """Chemin léger vers le modèle dédié (réglage global « Assistants et analyses »). None si aucun modèle n'est configuré pour `task` ou s'il échoue avec repli autorisé :
+    l'appelant utilise alors l'agent du projet, comme avant. Sinon (service, dict JSON). Les tokens sont comptés (coût nul pour un service local)."""
+    st = load(u)
+    svc = utility.service_for(st, task)
+    if not svc:
+        return None
+    user = msg + "\n\nFORMAT DE SORTIE : réponds UNIQUEMENT par l'objet JSON des paramètres de cette action (sans le champ « do »), avec le champ « %s » (liste). Rien d'autre." % key
+    try:
+        data, usage = utility.run_json(svc, user, key)
+    except Err as e:
+        if utility.fallback(st):
+            log(u, pid, "Système", "Vous", "Modèle dédié « %s » indisponible (%s) : la tâche est confiée à l'agent du projet." % (svc.get("name") or svc.get("model"), e.msg))
+            return None
+        raise
+    record_usage(u, pid, (an or {}).get("id", ""), svc, usage, label="Assistant (%s)" % (svc.get("name") or svc.get("model")))
+    return svc, data
+
+
+def instr_consol_apply(u, pid):
+    """Applique la proposition de consolidation faite par un modèle dédié (après validation de l'utilisateur) : même effet que l'action instr_rewrite d'un agent."""
+    p = snap(u, pid)
+    prop = (p.get("instr_consol") or {}).get("proposal")
+    an = next((g for g in [by_id(p["agents"], p.get("mainId"))] + p["agents"] if g), None)
+    if not prop or not an:
+        return
+    mp(u, pid, lambda pp: pp.setdefault("instr_consol", {}).update(analyzing=an["id"], proposal=None))
+    do_act(u, pid, an["id"], {"do": "instr_rewrite", "items": prop.get("items", []), "obsolete": prop.get("obsolete", [])}, 0)
+    mp(u, pid, lambda pp: pp.setdefault("instr_consol", {}).update(analyzing=""))
+
+
+def instr_consol_discard(u, pid):
+    mp(u, pid, lambda pp: pp.setdefault("instr_consol", {}).update(proposal=None, note="Proposition ignorée."))
+
+
 def instr_consolidate(u, pid):
     """Consolide les instructions actives : un agent (sans mémoire) fusionne les doublons et supprime les instructions
     contredites ou obsolètes (la plus récente l'emporte) ; résultat appliqué par l'action instr_rewrite."""
     p = snap(u, pid)
     ins = [i for i in p.get("instructions", []) if i.get("active", True)]
     an = next((g for g in [by_id(p["agents"], p.get("mainId"))] + p["agents"] if g and g.get("mode") != "manual"), None)
+    if not an and utility.service_for(load(u), "consolidate"):
+        an = next((g for g in [by_id(p["agents"], p.get("mainId"))] + p["agents"] if g), None)           # un modèle dédié n'a pas besoin d'un agent en mode API
     if not ins or not an:
         return mp(u, pid, lambda pp: pp.setdefault("instr_consol", {}).update(analyzing="", ts=now(), note="Aucune instruction à consolider." if not ins else "Impossible : aucun agent en mode API."))
     mp(u, pid, lambda pp: pp.setdefault("instr_consol", {}).update(analyzing=an["id"], note="Consolidation en cours…"))
@@ -1568,6 +1606,12 @@ def instr_consolidate(u, pid):
            "Réponds par UNE action instr_rewrite {\"items\":[{\"text\":\"...\",\"scope\":\"global|role:<rôle>|agent:<prénom>|module:<module>\",\"subject\":\"<sujet, à conserver s’il y en avait un>\",\"replaces\":[<n° remplacés>]}],\"obsolete\":[<n° simplement obsolètes, à supprimer sans remplaçant>]}. "
            "Une instruction non citée dans replaces ni obsolete reste inchangée.\n\n" + liste)
     try:
+        res = utility_run(u, pid, "consolidate", an, msg, "items")
+        if res:                                        # modèle dédié : proposition à valider (rien n'est désactivé sans votre accord)
+            svc, data = res
+            prop = {"items": data.get("items", [])[:40], "obsolete": data.get("obsolete") if isinstance(data.get("obsolete"), list) else [], "by": svc.get("name") or svc.get("model"), "ts": now()}
+            log(u, pid, "Système", "Vous", "Consolidation des instructions : proposition du modèle « %s » (%d instruction(s) proposée(s)), à valider dans les instructions partagées." % (prop["by"], len(prop["items"])))
+            return mp(u, pid, lambda pp: pp.setdefault("instr_consol", {}).update(analyzing="", proposal=prop, note="Proposition du modèle « %s » : à valider ci-dessous." % prop["by"]))
         ask(u, pid, an["id"], msg, "Consolidation des instructions", relog=False, fresh=True)
     except Err as e:
         return mp(u, pid, lambda pp: pp.setdefault("instr_consol", {}).update(analyzing="", note="Consolidation impossible : %s" % e.msg))
@@ -3739,6 +3783,8 @@ def rules_analysis(u, pid, force=False):
     if not nothing and not force and rr0.get("ai_hash") == h and rr0.get("ai") is not None and not rr0.get("analyzing"):
         return mp(u, pid, lambda pp: pp.setdefault("rules_report", {}).update(ai_note="Aucun changement à analyser depuis la dernière analyse (aucun appel à l’IA)."))
     an = next((g for g in [by_id(p["agents"], p.get("mainId"))] + p["agents"] if g and g.get("mode") != "manual"), None)
+    if not an and not nothing and utility.service_for(load(u), "rules_check"):
+        an = next((g for g in [by_id(p["agents"], p.get("mainId"))] + p["agents"] if g), None)           # un modèle dédié n'a pas besoin d'un agent en mode API
     if nothing or not an:
         return mp(u, pid, lambda pp: pp.setdefault("rules_report", {}).update(ai=[], ai_ts=now(), analyzing="", ai_note="Aucune règle à analyser." if nothing else "Analyse automatique impossible : aucun agent en mode API."))
     mp(u, pid, lambda pp: pp.setdefault("rules_report", {}).update(analyzing=an["id"], ai_note="Analyse en cours…"))
@@ -3749,8 +3795,15 @@ def rules_analysis(u, pid, force=False):
            "Ne signale que ce qui découle du texte ci-dessous, sans rien inventer. Ce texte est l'état ACTUEL et complet : ignore toute version antérieure des règles. "
            "Les instructions et décisions de l'utilisateur sont plus récentes que les règles et les complètent ou les remplacent : un point qu'elles précisent n'est PLUS ambigu, ne le signale pas. "
            "Entre deux instructions de même sujet qui se contredisent, la plus spécifique (agent > rôle ou module > global) l'emporte, puis à portée égale la plus RÉCENTE (n° le plus élevé) : ce n'est pas une incohérence, signale seulement l'autre comme « instruction obsolète n°X » (niveau info). Les règles intégrées « par défaut » cèdent devant toute règle de l'utilisateur de même sujet.\n\n" + text)
+    by_note = ""
     try:
-        reply = ask(u, pid, an["id"], msg, "Analyse des règles", relog=False, fresh=True)
+        res = utility_run(u, pid, "rules_check", an, msg, "issues")
+        if res:                                        # modèle dédié : même effet que l'action rules_report d'un agent
+            svc, data = res
+            reply = do_act(u, pid, an["id"], {"do": "rules_report", "issues": data.get("issues", [])}, 0)[0] or ""
+            by_note = "Analyse faite par le modèle « %s » : à confirmer (un petit modèle peut se tromper)." % (svc.get("name") or svc.get("model"))
+        else:
+            reply = ask(u, pid, an["id"], msg, "Analyse des règles", relog=False, fresh=True)
     except Err as e:
         return mp(u, pid, lambda pp: pp.setdefault("rules_report", {}).update(analyzing="", ai_note="Analyse impossible : %s" % e.msg))
 
@@ -3760,6 +3813,8 @@ def rules_analysis(u, pid, force=False):
             rr.update(analyzing="", ai=[{"level": "info", "where": "Analyse", "text": (reply or "(aucune réponse)")[:600], "suggestion": ""}], ai_ts=now(), ai_note="Réponse non structurée de l’agent.")
         else:
             rr["ai_hash"] = h                              # rapport structuré reçu : inutile de refaire la même analyse
+            if by_note:
+                rr["ai_note"] = by_note
     mp(u, pid, fin)
 
 
@@ -5641,6 +5696,8 @@ def start(u, j):
             "decide": lambda: decide(u, pid, j.get("decisionId"), str(j.get("decision", "")), str(j.get("note", "")), j.get("fields") or {}, str(j.get("answer", ""))),
             "instr_add": lambda: instr_add(u, pid, str(j.get("scope", "global")), str(j.get("text", "")), tuple(j.get("replaces") or ()), str(j.get("subject", ""))),
             "instr_consolidate": lambda: instr_consolidate(u, pid),
+            "instr_consol_apply": lambda: instr_consol_apply(u, pid),
+            "instr_consol_discard": lambda: instr_consol_discard(u, pid),
             "instr_del": lambda: mp(u, pid, lambda pp: pp.__setitem__("instructions", [i for i in pp.get("instructions", []) if i["id"] != j.get("instrId")]))}
     if t not in jobs:
         raise Err(400, "Type de travail inconnu")
