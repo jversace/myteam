@@ -8,6 +8,7 @@ import engine
 import rights
 import skills
 import mcp
+import ollama
 import proxy
 import store
 import tools
@@ -167,6 +168,22 @@ class H(BaseHTTPRequestHandler):
             if not sv:
                 raise Err(404, "Service IA introuvable")
             return self.out(200, {"ok": True, "sample": call_ai(sv, "Réponds uniquement par OK.", [{"role": "user", "content": "ping"}])[:80]})
+        if p == "/api/ollama/detect":                       # Ollama (ou autre serveur local) : version, modèles installés, matériel de la machine de l'application, préréglage conseillé
+            url = str(d.get("url") or ollama.DEFAULT_URL).strip()
+            hw = ollama.hardware()
+            res = {"hardware": hw, "recommended": ollama.recommend(hw), "presets": ollama.PRESETS, "installs": {x["id"]: ollama.install_status(url, x["id"]) for x in ollama.PRESETS}}
+            try:
+                res.update(ollama.detect(url))
+            except Err as e:
+                res.update(ok=False, error=e.msg, url=ollama.root(url), models=[])
+            return self.out(200, res)
+        if p == "/api/ollama/install":                      # télécharge un préréglage (arrière-plan) puis crée le modèle à contexte long ; l'avancement se lit avec /api/ollama/detect
+            return self.out(200, ollama.start_install(str(d.get("url") or ollama.DEFAULT_URL).strip(), str(d.get("preset") or "")))
+        if p == "/api/ollama/service":                      # fiche de service IA prête à ajouter pour un préréglage
+            pr = ollama.preset(str(d.get("preset") or ""))
+            if not pr:
+                raise Err(404, "Préréglage inconnu")
+            return self.out(200, ollama.service_entry(str(d.get("url") or ollama.DEFAULT_URL).strip(), pr))
         if p == "/api/proxy/test":                         # essai de connexion avec le réglage de proxy saisi (non enregistré) : aucun secret renvoyé
             url = str(d.get("url") or "https://api.github.com").strip()
             if not url.startswith("https://"):
