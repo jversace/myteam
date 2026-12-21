@@ -3973,5 +3973,20 @@ class P15Local(unittest.TestCase):
         self.assertEqual((p["instr_consol"]["proposal"], p["instructions"][0]["active"], p["instr_consol"]["note"]), (None, True, "Proposition ignorée."))
 
 
+class DependanceVersParente(unittest.TestCase):
+    def projet(self):
+        t = lambda i, parent="", deps=(), status="à faire": {"id": i, "title": i, "parent": parent, "deps": list(deps), "status": status}
+        return {"tasks": [t("P", status="en cours"), t("F", "P", ["P"]), t("PF", "F", ["P"]), t("Q", deps=["P"])], "mrs": [], "modules": []}
+
+    def test_dependance_vers_un_ancetre_ignoree(self):
+        p = self.projet()
+        self.assertEqual(engine.deps_unmet(p, p["tasks"][1]), [])
+        self.assertEqual(engine.deps_unmet(p, p["tasks"][2]), [])
+
+    def test_dependance_normale_conservee(self):
+        p = self.projet()
+        self.assertEqual(engine.deps_unmet(p, p["tasks"][3]), ["P"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3244,7 +3244,7 @@ def dep_context(p, t):
     L = []
     for i in t.get("deps") or []:
         d = by_id(p["tasks"], i)
-        if d:
+        if d and not rights.is_ancestor(p, i, t):
             g = by_id(p["agents"], d.get("who")) or {}
             L.append("- « %s » (%s, branche %s) : %s" % (d["title"], g.get("name", "?"), g.get("branch", "?"), (d.get("result") or "pas de compte rendu")[:600]))
     return ("\nTâches dont tu dépends (terminées ; leur travail est dans la branche de travail) :\n" + "\n".join(L)) if L else ""
@@ -4329,7 +4329,7 @@ def deps_unmet(p, t):
     out = []
     for i in t.get("deps") or []:
         d = by_id(p["tasks"], i)
-        if d and (d["status"] != "terminée" or any(m.get("task") == i and m.get("status") in ("ouverte", "conflit") for m in p.get("mrs", []))):
+        if d and not rights.is_ancestor(p, i, t) and (d["status"] != "terminée" or any(m.get("task") == i and m.get("status") in ("ouverte", "conflit") for m in p.get("mrs", []))):
             out.append(d["title"])
     return out + perimeter.contract_unmet(p, t)
 

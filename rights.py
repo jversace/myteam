@@ -142,6 +142,18 @@ def owns(pp, a, t):
     return False
 
 
+def is_ancestor(pp, i, t):
+    """La tâche `i` est-elle la parente (directe ou indirecte) de `t` ? Une dépendance vers elle serait circulaire : le statut d'une tâche parente
+    se déduit de ses sous-tâches, elle ne peut donc pas se terminer avant elles."""
+    seen = set()
+    while t and t.get("parent") and t["parent"] not in seen:
+        if t["parent"] == i:
+            return True
+        seen.add(t["parent"])
+        t = by_id(pp["tasks"], t["parent"])
+    return False
+
+
 def create_task(pp, title, desc="", parent="", who="", modules=(), by="", why="", bug="", system=False, deps=()):
     title = str(title or "").strip()
     if not title:

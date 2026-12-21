@@ -4,6 +4,10 @@ Numérotation `MAJEUR.MINEUR.CORRECTIF` : **correctif** (3e chiffre) = bug ; **m
 **majeur** (1er chiffre) = refonte complète du projet uniquement.
 Le numéro courant est défini dans `version.py` ; l'entrée la plus récente ci-dessous doit toujours lui correspondre.
 
+## [1.15.1] — 2026-12-21
+Blocage circulaire entre une sous-tâche et sa tâche parente. Correctif.
+- Une sous-tâche qui **dépendait de sa tâche parente** (directe ou indirecte) ne démarrait jamais : la parente tire son statut de ses sous-tâches, et toutes les tâches qui dépendaient d'elle restaient bloquées aussi. Cette dépendance est maintenant **ignorée** au lancement, y compris dans les projets existants.
+
 ## [1.15.0] — 2026-12-19
 Modèles locaux (Ollama et serveurs compatibles OpenAI) et modèle dédié aux analyses. Évolution.
 - **Service IA local** (`ai.is_local`) : un service de type OpenAI dont l'adresse est locale (localhost, 127.x) ou marqué `local` (case « Service local » de la fiche, pour un Ollama sur un autre PC) n'exige plus de **clé API**, n'utilise jamais de proxy, a un délai de réponse de 900 s (réglable : champ « Délai maximal d'une réponse »), et a les **appels d'outils natifs désactivés par défaut** (un petit modèle les gère mal). Mode **JSON** (`call_ai(json_mode=True)` → `response_format`), avec repli automatique si le serveur le refuse (`ai.JSON_OFF`).
