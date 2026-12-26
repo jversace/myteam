@@ -237,7 +237,7 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 os.environ["APM_GITHUB_API"] = "http://127.0.0.1:%d" % srv.server_port
 os.environ["APM_DATA"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import ai, engine, github, ollama, perimeter, rights, store, utility  # noqa: E402
+import ai, assistant, engine, github, ollama, perimeter, rights, store, utility  # noqa: E402
 import project_rules as prules  # noqa: E402
 import project_rules as prules  # noqa: E402
 from ai import Reply  # noqa: E402
@@ -3986,6 +3986,176 @@ class DependanceVersParente(unittest.TestCase):
     def test_dependance_normale_conservee(self):
         p = self.projet()
         self.assertEqual(engine.deps_unmet(p, p["tasks"][3]), ["P"])
+
+
+class P16Assistants(unittest.TestCase):
+    """V1.16.0 — condensation des sorties d'outils (par pertinence) et assistant de dimensionnement de projet."""
+    def setUp(self):
+        reset()
+        self.fl = FakeLocal()
+        self.addCleanup(self.fl.close)
+        ai.JSON_OFF.clear()
+        self.spawned = []
+        self.sp = mock.patch.object(engine, "spawn", lambda fn, *a, **k: self.spawned.append((fn.__name__, a)))
+        self.sp.start()
+        self.addCleanup(self.sp.stop)
+
+    def svc(self, **kw):
+        return {**{"id": "sl", "name": "Local test", "kind": "openai", "url": self.fl.url + "/v1", "model": "phi4-mini", "apiKey": ""}, **kw}
+
+    def setup(self, utility=None, **p):
+        st = make_state()
+        st["services"].append(self.svc())
+        st["services"].append({"id": "s9", "name": "SansClé", "kind": "openai", "url": "https://api.x.com/v1", "model": "m", "apiKey": ""})
+        st["settings"] = {"utility": utility or {}}
+        st["projects"][0].update(p)
+        store.wj(store.state_path("u"), st)
+
+    # -- condensation par pertinence
+    def test_la_condensation_garde_l_erreur_perdue_au_milieu_du_bruit(self):
+        noise = "\n".join("Importing asset %d of 900: Mannequin_%d.glb" % (i, i) for i in range(400))
+        err = "ERROR: Cannot open file 'res://.godot/imported/Mannequin_F.glb-4a5b6c7d8e9f.scn'.\n   at: load (res://scenes/p.tscn:9)\n"
+        raw = "Godot Engine v4.7.2\n" + err * 30 + noise + '\nSCRIPT ERROR: Parse Error: Could not find type "EnvironmentSource".\n   at: GDScript::reload (res://scripts/rendu/socle_visuel.gd:206)\n' \
+              + "\n".join("step %d ok" % i for i in range(300)) + "\nExit code 1\n"
+        import checks
+        out = checks.compact(raw, 1200)
+        self.assertLessEqual(len(out), 1400)
+        self.assertIn("Parse Error: Could not find type", out)                                                   # un simple « fin de sortie » l'aurait perdue derrière les 300 lignes « ok »
+        self.assertIn("socle_visuel.gd:206", out)
+        self.assertIn("(×30)", out)                                                                              # 30 erreurs identiques (empreintes différentes) regroupées
+        self.assertIn("Exit code 1", out)
+        self.assertIn("[sortie condensée :", out)
+        self.assertIn("ligne(s) omise(s)", out)
+        self.assertNotIn("Importing asset 200", out)
+
+    def test_la_condensation_ne_change_rien_sans_ligne_importante_ou_si_court(self):
+        import checks
+        plain = "".join("ligne %d\n" % i for i in range(5000))
+        self.assertTrue(checks.compact(plain, 100).startswith("[…]"))                                           # comportement historique : fin de la sortie
+        short = "FAIL test_a\nAssertionError: 1 != 2"
+        self.assertEqual(checks.compact(short), short)
+
+    # -- assistant : pur
+    def test_normalisation_de_la_proposition(self):
+        p = {"modules": [{"name": "socle"}], "agents": [{"name": "Hugo"}]}
+        st = {"roles": [{"id": "r1", "name": "Chef de projet", "desc": ""}], "services": [{"id": "s1", "name": "Claude"}, {"id": "s2", "name": "DeepSeek"}]}
+        d = {"summary": "x" * 900, "modules": [{"name": "Socle", "desc": "a"}, {"name": "ui", "desc": "b"}, {"name": "UI", "desc": "doublon"}], "roles": [{"name": "Chef de projet"}],
+             "team": [{"role": "Chef de projet", "service": "claude", "count": 1}, {"role": "Dev Godot", "service": "DeepSeek V3", "count": 5}, {"role": "QA", "service": "inconnu", "count": "x"}],
+             "tools": ["godot-check"], "skills": [{"name": "gdscript", "why": "typage"}]}
+        r = assistant.normalize(p, st, d, 4)
+        self.assertEqual(len(r["summary"]), 600)
+        self.assertEqual([(m["name"], m["exists"]) for m in r["modules"]], [("Socle", True), ("ui", False)])
+        self.assertEqual([x["name"] for x in r["roles"]], ["Dev Godot"])                                         # « Chef de projet » existe ; le rôle cité par l'équipe est ajouté
+        self.assertEqual([(t["role"], t["role_id"], t["service_id"], t["count"]) for t in r["team"]], [("Chef de projet", "r1", "s1", 1), ("Dev Godot", "", "s2", 2)])   # 4 max − 1 existant = 3 : 1 puis 2
+        self.assertEqual(r["tools"], [{"name": "godot-check", "why": ""}])
+        self.assertEqual(r["skills"], [{"name": "gdscript", "why": "typage"}])
+
+    def test_prompt_et_prenoms(self):
+        st = store.load("u") if False else {"roles": [{"id": "r1", "name": "QA", "desc": "teste"}], "services": [{"id": "s1", "name": "Claude", "pros": "fort", "cons": "cher"}], "tools": [{"name": "godot-check"}]}
+        pr = assistant.build_prompt({"modules": [{"name": "socle"}], "agents": [{"name": "Hugo", "role": "r1"}]}, st, "Un jeu 3D", 6)
+        for frag in ("Un jeu 3D", "6 agents", "- QA : teste", "- socle", "- Hugo (QA)", "- Claude : fort | limites : cher", "- godot-check", "UNIQUEMENT par ce JSON"):
+            self.assertIn(frag, pr)
+        self.assertEqual(assistant.free_names({"agents": [{"name": "Camille"}, {"name": "louis"}]}, 2), ["Inès", "Hugo"])
+        self.assertEqual(len(set(assistant.free_names({"agents": []}, 20))), 20)                                  # plus de prénoms libres : suffixes numériques
+
+    # -- assistant : moteur
+    PROP = {"summary": "Petite équipe", "modules": [{"name": "rendu", "desc": "Scène 3D"}, {"name": "auth", "desc": "existe"}], "roles": [{"name": "Développeur Godot", "desc": "GDScript"}],
+            "team": [{"role": "Développeur Godot", "service": "Local test", "why": "code", "count": 2}, {"role": "Testeur QA", "service": "SansClé", "why": "tests", "count": 1}],
+            "tools": [{"name": "godot-check", "why": "syntaxe"}], "skills": []}
+
+    def test_proposition_par_le_modele_dedie_sans_creation(self):
+        self.setup(utility={"assistant": "sl"})
+        self.fl.replies.append(json.dumps(self.PROP))
+        with mock.patch.object(engine, "ask", lambda *a, **k: self.fail("aucun agent attendu")):
+            engine.assistant_size("u", "p1", "Un jeu de rôle 3D en Godot avec une équipe réduite.", 6)
+        a = proj()["assistant"]
+        self.assertEqual((a["status"], a["by"]), ("prêt", "Local test"))
+        self.assertEqual([m["name"] for m in a["proposal"]["modules"]], ["rendu", "auth"])
+        self.assertEqual(a["proposal"]["team"][0]["service_id"], "sl")
+        self.assertEqual(len(proj()["agents"]), 2)                                                                # rien n'est créé avant « Appliquer »
+        self.assertEqual(proj()["ledger"][-1]["agent"], "Assistant (Local test)")
+        self.assertIn("Un jeu de rôle 3D", self.fl.requests[-1][1]["messages"][1]["content"])
+
+    def test_repli_sur_l_agent_principal_sans_modele_dedie(self):
+        self.setup(utility={})
+        with mock.patch.object(engine, "ask", lambda *a, **k: "Voici : " + json.dumps(self.PROP)):
+            engine.assistant_size("u", "p1", "Un jeu de rôle 3D en Godot avec une équipe réduite.", 6)
+        a = proj()["assistant"]
+        self.assertEqual((a["status"], a["by"]), ("prêt", "Alice"))
+
+    def test_erreurs_de_l_assistant(self):
+        self.setup(utility={})
+        engine.assistant_size("u", "p1", "trop court", 6)
+        self.assertEqual(proj()["assistant"]["status"], "erreur")
+        self.assertIn("une ou deux phrases", proj()["assistant"]["note"])
+        with mock.patch.object(engine, "ask", lambda *a, **k: "je ne sais pas"):
+            engine.assistant_size("u", "p1", "Un jeu de rôle 3D en Godot avec une équipe réduite.", 6)
+        self.assertIn("pas produit de proposition exploitable", proj()["assistant"]["note"])
+        self.assertEqual(proj()["assistant"]["status"], "erreur")
+
+    def prete(self):
+        self.setup(utility={"assistant": "sl"})
+        self.fl.replies.append(json.dumps(self.PROP))
+        engine.assistant_size("u", "p1", "Un jeu de rôle 3D en Godot avec une équipe réduite.", 6)
+
+    def test_application_de_la_selection(self):
+        self.prete()
+        pr = proj()["assistant"]["proposal"]
+        engine.assistant_apply("u", "p1", {"modules": [0, 1, 99, "x"], "roles": [0], "team": [{"i": 0, "service": "sl"}, {"i": 1, "service": "s9"}, {"i": 7, "service": "sl"}]})
+        p, st = proj(), store.load("u")
+        self.assertEqual([m["name"] for m in p["modules"]], ["Auth", "rendu"])                                    # « auth » existait : ignoré
+        role = next(r for r in st["roles"] if r["name"] == "Développeur Godot")
+        self.assertEqual(role["caps"], dict(rights._BASE))
+        new = [a for a in p["agents"] if a["id"] not in ("a1", "a2")]
+        self.assertEqual(len(new), 2)                                                                              # 2 × Développeur Godot ; le QA sans clé API est ignoré
+        self.assertEqual({a["role"] for a in new}, {role["id"]})
+        self.assertEqual([(a["service"], a["mode"], a["canBug"], a["state"]) for a in new], [("sl", "api", False, "actif")] * 2)
+        self.assertEqual(len({a["name"] for a in new}), 2)
+        self.assertTrue(all(a["branch"] == "agent/" + assistant.slug(a["name"]) for a in new))
+        self.assertEqual(sorted(x[1][2] for x in self.spawned if x[0] == "onboard"), sorted(a["id"] for a in new))
+        self.assertEqual(p["assistant"]["status"], "appliqué")
+        self.assertIn("service « SansClé » n'a pas de clé API", p["assistant"]["note"])
+        self.assertTrue(any("Assistant de dimensionnement appliqué" in x["text"] for x in p["log"]))
+        self.assertEqual(p["mainId"], "a1")                                                                        # le chef de projet existant reste principal
+
+    def test_premier_agent_chef_de_projet_devient_principal(self):
+        self.setup(utility={"assistant": "sl"}, agents=[], mainId="")
+        self.fl.replies.append(json.dumps({"summary": "", "modules": [], "roles": [], "team": [{"role": "Développeur back-end", "service": "Local test", "count": 1}, {"role": "Chef de projet", "service": "Local test", "count": 1}]}))
+        engine.assistant_size("u", "p1", "Un petit outil de gestion de tickets pour une équipe.", 4)
+        # pas d'agent API ni de principal : le modèle dédié suffit
+        self.assertEqual(proj()["assistant"]["status"], "prêt")
+        engine.assistant_apply("u", "p1", {"team": [{"i": 0, "service": "sl"}, {"i": 1, "service": "sl"}]})
+        p, st = proj(), store.load("u")
+        lead = next(a for a in p["agents"] if a["id"] == p["mainId"])
+        self.assertEqual(next(r["name"] for r in st["roles"] if r["id"] == lead["role"]), "Chef de projet")
+
+    def test_application_refusee_sans_proposition_prete_puis_abandon(self):
+        self.setup(utility={})
+        engine.assistant_apply("u", "p1", {"modules": [0]})
+        self.assertEqual(len(proj()["modules"]), 1)
+        self.prete()
+        engine.assistant_discard("u", "p1")
+        self.assertNotIn("assistant", proj())
+        engine.assistant_apply("u", "p1", {"modules": [0]})
+        self.assertEqual(len(proj()["modules"]), 1)
+
+    # -- résumé indicatif des sorties volumineuses
+    def test_resume_indicatif_du_modele_dedie(self):
+        self.setup(utility={"logs": "sl"})
+        a = {"id": "a2", "name": "Bob"}
+        self.assertEqual(engine.logs_summary("u", "p1", a, "godot-check", "court"), "")                          # sortie courte : aucun appel
+        self.fl.replies.append(json.dumps({"summary": ["Type EnvironmentSource introuvable", "Même cause 30 fois"]}))
+        txt = engine.logs_summary("u", "p1", a, "godot-check", "ERROR: x\n" * 400)
+        self.assertIn("Résumé indicatif du modèle « Local test »", txt)
+        self.assertIn("- Type EnvironmentSource introuvable", txt)
+        self.assertEqual(self.fl.requests[-1][1]["messages"][0]["role"], "system")
+        self.fl.replies[:] = ["pas du json"]
+        self.assertEqual(engine.logs_summary("u", "p1", a, "godot-check", "ERROR: x\n" * 400), "")               # le moindre problème : la sortie condensée suffit
+        self.setup(utility={})
+        self.assertEqual(engine.logs_summary("u", "p1", a, "godot-check", "ERROR: x\n" * 400), "")
+
+    def test_taches_du_modele_dedie(self):
+        self.assertEqual([t[0] for t in utility.TASKS], ["rules_check", "consolidate", "rules_fix", "assistant", "logs"])
 
 
 if __name__ == "__main__":

@@ -12,7 +12,8 @@ from store import Err
 TASKS = (("rules_check", "Vérification des règles", "Analyse de cohérence des règles, workflows et instructions."),
          ("consolidate", "Consolidation des instructions partagées", "Fusion des doublons, suppression des instructions contredites ou obsolètes (proposition à valider)."),
          ("rules_fix", "Propositions d'amélioration et de correction des règles", "Pas encore utilisé : prévu pour proposer une correction de chaque point relevé."),
-         ("assistant", "Assistants (dimensionnement de projet, rôles, compétences, outils)", "Pas encore utilisé : prévu pour les assistants de paramétrage."))
+         ("assistant", "Assistants de paramétrage (dimensionnement de projet)", "Propose modules, rôles, équipe, outils et compétences d'après la description du besoin."),
+         ("logs", "Condensation des sorties d'outils volumineuses", "Résumé indicatif sous la sortie condensée (jamais à sa place)."))
 SYSTEM = ("Tu es un assistant d'analyse de texte intégré à une application de gestion de projets de développement. Tu réponds en français. "
           "Tu réponds UNIQUEMENT par un objet JSON valide, sans texte avant ni après, sans bloc de code, sans commentaire.")
 _LOCKS = {}

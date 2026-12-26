@@ -1,6 +1,6 @@
 # Manuel utilisateur de myTeam
 
-**Version du manuel : 1.15.0** · Application : gestion de projets de développement par une équipe d'agents IA
+**Version du manuel : 1.16.0** · Application : gestion de projets de développement par une équipe d'agents IA
 
 > Ce manuel s'adresse à la personne qui **pilote** les projets (vous). Il ne décrit pas le code : pour cela, voir `CLAUDE.md`. L'historique des versions est dans [`CHANGELOG.md`](../CHANGELOG.md) et les notes de chaque version dans [`release-notes/`](../release-notes/).
 
@@ -172,6 +172,10 @@ Quand une nouvelle décision remplace une ancienne sur le même sujet, l'ancienn
 **Répartition des modules par l'agent principal.** Demandez-lui de répartir les modules entre les agents : il vous soumet un lot (action `module_set`) dans l'onglet **Décisions**, avec pour chaque module l'ancien et le nouveau propriétaire et les fichiers éventuels. *Accepter* applique tout le lot, *Refuser* ne change rien. Le propriétaire reçoit ensuite les tâches de son module (affectation automatique) ; avec des fichiers renseignés, lui seul peut y écrire. Vous pouvez aussi renseigner propriétaires et fichiers à la main (Modules > Modifier).
 
 **Cache copié dans les nouveaux espaces de travail** (onglet Git). Liste de dossiers non versionnés (un par ligne, ex. `.godot`) copiés depuis l'espace d'intégration dans chaque *nouvel* espace d'agent, pour éviter un réimport complet. Un dossier déjà présent n'est jamais écrasé.
+
+**Assistant de dimensionnement** (onglet Équipe). Vous décrivez le projet et le nombre maximal d'agents ; un modèle (celui de Paramètres > Assistants de paramétrage, sinon l'agent principal) propose modules, rôles manquants, composition de l'équipe (rôle, service IA, nombre), outils et compétences recommandés. Cochez ce que vous gardez, cliquez sur *Appliquer la sélection…* et choisissez le service IA de chaque entrée : modules, rôles (droits par défaut) et agents sont alors créés et les agents reçoivent leur accueil. Un agent dont le service n'a pas de clé API est ignoré (avec explication). Outils et compétences ne sont jamais créés automatiquement.
+
+**Sorties d'outils volumineuses.** Au-delà de la limite, l'agent reçoit le début, toutes les erreurs et avertissements distincts (regroupés « ×N ») et la fin, avec les parties omises signalées ; avec un modèle choisi pour « Condensation des sorties d'outils volumineuses », quelques puces de résumé indicatif sont ajoutées dessous.
 
 **Paramètres (menu de gauche).** *Assistants et analyses* : service IA dédié à la vérification des règles et à la consolidation des instructions partagées ; sans réglage, un agent du projet s'en charge. Un modèle local (Ollama) est gratuit, fonctionne hors ligne et convient à ces tâches ; il n'est pas fait pour exécuter les tâches des agents. Avec un modèle dédié, la consolidation est une proposition que vous appliquez ou ignorez ; une analyse de règles est marquée « à confirmer ». *Modèles locaux* : « Détecter Ollama » affiche les modèles installés et trois préréglages (Léger : phi4-mini, Standard : qwen2.5:7b, Confort : phi4) ; « Installer » télécharge puis crée une variante au contexte de 16 384 tokens (Ollama limite par défaut le contexte à 4 000 tokens, ce qui couperait nos textes sans prévenir) ; « Ajouter comme service IA » crée le service. Ollama : https://ollama.com/download ; autre PC du réseau : variable `OLLAMA_HOST` côté Ollama.
 

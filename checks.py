@@ -124,7 +124,57 @@ def compact(text, n=1200, keep_numbers=False):
         prev = s
     if rep:
         out[-1] += "  (×%d)" % (rep + 1)
-    return tail("\n".join(out), n)
+    return select(out, n)
+
+
+IMPORTANT = re.compile(r"(?i)\b(error|erreur|fatal|exception|traceback|failed|failure|fail|échec|panic|assert(?:ion)?(?:error)?|warning|warn|avertissement|"
+                       r"parse error|script error|cannot|can't|unable to|not found|introuvable|invalid|undefined|segmentation|crash|denied|refus[ée])\b"
+                       r"|^\s*(?:E\s|FAIL|✖|×|ERROR|SCRIPT ERROR|at:\s)|\.(?:gd|tscn|tres|py|js|ts|cs|rs|go|java|cpp|h|rb|php):\d+")
+KEY = re.compile(r"[0-9a-f]{8,}|\d+")
+
+
+def select(lines, n):
+    """Réduit une sortie déjà nettoyée à `n` caractères en gardant l'UTILE de TOUTE la sortie, pas seulement sa fin : le début (contexte), les lignes importantes
+    (erreurs, échecs, avertissements, fichier:ligne) dédoublonnées sans leurs numéros (« ×N »), la fin (bilan). Sans aucune ligne importante : simple fin de la sortie.
+    Une erreur située au début d'une longue sortie bruyante (import de ressources, démarrage) n'est ainsi plus perdue."""
+    text = "\n".join(lines)
+    if len(text) <= n:
+        return text
+    imp = [i for i, s in enumerate(lines) if IMPORTANT.search(s)]
+    if not imp:
+        return tail(text, n)
+    seen, uniq = {}, []                                       # lignes importantes distinctes (numéros et empreintes ignorés), avec leur nombre
+    for i in imp:
+        k = KEY.sub("#", lines[i].strip())
+        if k in seen:
+            seen[k][1] += 1
+        else:
+            seen[k] = [i, 1]
+            uniq.append(k)
+    head, end = list(range(min(2, len(lines)))), list(range(max(0, len(lines) - 6), len(lines)))
+    fixed = set(head) | set(end)
+    budget = n - sum(len(lines[i]) + 1 for i in fixed) - 80
+    first, last = [], []                                      # on garde les premières ET les dernières erreurs : racine du problème et état final
+    for side, ks in ((first, uniq), (last, list(reversed(uniq)))):
+        for k in ks:
+            i = seen[k][0]
+            if i in fixed or budget <= 0:
+                continue
+            cost = len(lines[i]) + 12
+            if cost > budget:
+                break
+            budget -= cost
+            side.append(i)
+            fixed.add(i)
+    keep = sorted(fixed)
+    out, prev = ["[sortie condensée : %d lignes, %d gardées ; erreurs identiques regroupées]" % (len(lines), len(keep))], -1
+    for i in keep:
+        if prev >= 0 and i - prev > 1:
+            out.append("[… %d ligne(s) omise(s) …]" % (i - prev - 1))
+        k = KEY.sub("#", lines[i].strip())
+        out.append(lines[i] + ("  (×%d)" % seen[k][1] if k in seen and seen[k][1] > 1 and seen[k][0] == i else ""))
+        prev = i
+    return tail("\n".join(out), n + 120)
 
 
 def _kill(proc):
